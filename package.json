@@ -1,0 +1,21 @@
+{
+  "name": "pixelmart-server",
+  "version": "1.0.0",
+  "description": "Express.js backend for PixelMart - Digital Product Marketplace (Assignment-10, CAT_0006)",
+  "type": "module",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "mongodb": "^7.10.1"
+  }
+}
