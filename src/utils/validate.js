@@ -1,3 +1,4 @@
+import { ObjectId } from 'mongodb';
 import { ApiError } from './ApiError.js';
 
 // Hand-rolled validation helpers (no schema framework — AGENTS.md §5).
@@ -7,6 +8,14 @@ import { ApiError } from './ApiError.js';
 export function assertPlainObject(value, name = 'Request body') {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw ApiError.badRequest(`${name} must be a JSON object`);
+  }
+  return value;
+}
+
+/** Throws 400 unless the value is a 24-hex MongoDB id (checked before any point read). */
+export function assertObjectId(value, field = 'id') {
+  if (typeof value !== 'string' || !/^[0-9a-f]{24}$/i.test(value)) {
+    throw ApiError.badRequest(`Invalid ${field}`);
   }
   return value;
 }
@@ -41,6 +50,18 @@ export function optionalHttpUrl(value, field, { max } = {}) {
 
   if (!/^https?:\/\/\S+$/i.test(result)) {
     throw ApiError.badRequest(`${field} must be an http(s) URL`);
+  }
+  return result;
+}
+
+/** Required string field: absent/empty is a 400, then normal length rules apply. */
+export function requiredString(value, field, { min = 1, max, trim = false } = {}) {
+  if (value === undefined) {
+    throw ApiError.badRequest(`${field} is required`);
+  }
+  const result = optionalString(value, field, { min, max, trim });
+  if (result === '') {
+    throw ApiError.badRequest(`${field} must not be empty`);
   }
   return result;
 }

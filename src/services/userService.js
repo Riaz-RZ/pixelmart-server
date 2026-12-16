@@ -5,7 +5,8 @@ import { COLLECTIONS } from '../config/constants.js';
 
 // Response projection = contract §5.1. Nothing else is ever returned
 // (no sellerApplication, wishlist, platform, emailVerified internals).
-const USER_PROJECTION = {
+// Shared: applicationService reuses it for its `{ user }` responses.
+export const USER_PROJECTION = {
   name: 1,
   email: 1,
   role: 1,
@@ -23,7 +24,7 @@ const USER_PROJECTION = {
 // Defense in depth: the controller validates values, this filters keys.
 export const ALLOWED_PROFILE_FIELDS = ['name', 'phone', 'bio', 'image'];
 
-function toUserId(userId) {
+export function toUserId(userId) {
   // verifyToken already guaranteed a valid id — this is a safety net.
   if (typeof userId !== 'string' || !ObjectId.isValid(userId)) {
     throw ApiError.unauthenticated('Invalid user id');
@@ -31,7 +32,7 @@ function toUserId(userId) {
   return new ObjectId(userId);
 }
 
-function serialize(user) {
+export function serializeUser(user) {
   return { ...user, _id: user._id.toString() };
 }
 
@@ -45,7 +46,7 @@ export async function getProfile(userId) {
   if (!user) {
     throw ApiError.unauthenticated('The user no longer exists');
   }
-  return serialize(user);
+  return serializeUser(user);
 }
 
 /**
@@ -67,7 +68,7 @@ export async function updateProfile(userId, patch) {
   if (Object.keys(safePatch).length === 0) {
     const current = await users.findOne({ _id }, { projection: USER_PROJECTION });
     if (!current) throw ApiError.unauthenticated('The user no longer exists');
-    return serialize(current);
+    return serializeUser(current);
   }
 
   const updated = await users.findOneAndUpdate(
@@ -79,5 +80,5 @@ export async function updateProfile(userId, patch) {
   if (!updated) {
     throw ApiError.unauthenticated('The user no longer exists');
   }
-  return serialize(updated);
+  return serializeUser(updated);
 }
