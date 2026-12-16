@@ -1,5 +1,5 @@
-import { ObjectId } from 'mongodb';
 import { ApiError } from './ApiError.js';
+import { CATEGORY_VALUES, PRODUCT_STATUSES, SORT_OPTIONS, DEFAULT_SORT } from '../config/constants.js';
 
 // Hand-rolled validation helpers (no schema framework — AGENTS.md §5).
 // Every helper throws ApiError.badRequest(...) with a field-specific message.
@@ -64,4 +64,109 @@ export function requiredString(value, field, { min = 1, max, trim = false } = {}
     throw ApiError.badRequest(`${field} must not be empty`);
   }
   return result;
+}
+
+/** Required finite number within optional [min, max] bounds (contract §4.5). */
+export function requiredNumber(value, field, { min, max } = {}) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw ApiError.badRequest(`${field} must be a number`);
+  }
+  if (min !== undefined && value < min) {
+    throw ApiError.badRequest(`${field} must be at least ${min}`);
+  }
+  if (max !== undefined && value > max) {
+    throw ApiError.badRequest(`${field} must be at most ${max}`);
+  }
+  return value;
+}
+
+/** Optional number: `undefined` means absent → leave untouched. */
+export function optionalNumber(value, field, opts = {}) {
+  if (value === undefined) return undefined;
+  return requiredNumber(value, field, opts);
+}
+
+/** Required value from a server-side whitelist — the only enum gate (§4.5). */
+export function requiredEnum(value, field, allowed) {
+  const result = requiredString(value, field, { trim: true });
+  if (!allowed.includes(result)) {
+    throw ApiError.badRequest(`${field} must be one of: ${allowed.join(', ')}`);
+  }
+  return result;
+}
+
+/** Required https-only URL — cover images must come from the image host. */
+export function requiredHttpsUrl(value, field, { max = 2048 } = {}) {
+  const result = requiredString(value, field, { max, trim: true });
+  if (!/^https:\/\/\S+$/i.test(result)) {
+    throw ApiError.badRequest(`${field} must be a valid https URL`);
+  }
+  return result;
+}
+
+/** Required array of trimmed non-empty strings (tags: 1–10 × ≤30 chars). */
+export function requiredStringArray(value, field, { minItems = 1, maxItems, itemMax } = {}) {
+  if (!Array.isArray(value)) {
+    throw ApiError.badRequest(`${field} must be an array`);
+  }
+  if (value.length < minItems) {
+    throw ApiError.badRequest(`${field} must have at least ${minItems} entr${minItems === 1 ? 'y' : 'ies'}`);
+  }
+  if (maxItems !== undefined && value.length > maxItems) {
+    throw ApiError.badRequest(`${field} must have at most ${maxItems} entries`);
+  }
+  return value.map((entry, index) =>
+    requiredString(entry, `${field}[${index}]`, { min: 1, max: itemMax, trim: true })
+  );
+}
+
+/** Optional array of https URLs (preview gallery, max 8 entries). */
+export function optionalHttpsUrlArray(value, field, { maxItems = 8 } = {}) {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    throw ApiError.badRequest(`${field} must be an array`);
+  }
+  if (value.length > maxItems) {
+    throw ApiError.badRequest(`${field} must have at most ${maxItems} entries`);
+  }
+  return value.map((entry, index) => requiredHttpsUrl(entry, `${field}[${index}]`));
+}
+
+/** Trimmed search term: absent/empty → undefined, otherwise 2–100 chars. */
+export function parseSearchTerm(value, field = 'q') {
+  if (value === undefined || value === '') return undefined;
+  const result = String(value).trim();
+  if (result.length < 2 || result.length > 100) {
+    throw ApiError.badRequest(`${field} must be between 2 and 100 characters`);
+  }
+  return result;
+}
+
+/** Optional moderation-status filter: absent → undefined, else whitelisted. */
+export function parseStatusFilter(value, field = 'status') {
+  if (value === undefined || value === '') return undefined;
+  if (!PRODUCT_STATUSES.includes(value)) {
+    throw ApiError.badRequest(`${field} must be pending, approved, rejected or archived`);
+  }
+  return value;
+}
+
+/** Optional category filter against the constant list (never a collection). */
+export function parseCategoryFilter(value, field = 'category') {
+  if (value === undefined || value === '') return undefined;
+  if (!CATEGORY_VALUES.includes(value)) {
+    throw ApiError.badRequest(`${field} is not a valid category`);
+  }
+  return value;
+}
+
+/** Sort whitelist with default — raw input never reaches Mongo (§4.5). */
+export function parseSortOption(value, field = 'sort') {
+  if (value === undefined || value === '') return DEFAULT_SORT;
+  if (!SORT_OPTIONS.includes(value)) {
+    throw ApiError.badRequest(
+      `${field} must be one of: ${SORT_OPTIONS.join(', ')}`
+    );
+  }
+  return value;
 }

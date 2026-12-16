@@ -8,11 +8,20 @@ import {
   approveApplication,
   rejectApplication,
 } from '../controllers/applicationController.js';
+import {
+  listProducts,
+  getProduct,
+  approveProduct,
+  rejectProduct,
+  archiveProduct,
+  restoreProduct,
+  deleteProduct,
+} from '../controllers/adminProductController.js';
 
 const router = Router();
 
 // Every admin route: verifyToken + verifyAdmin (plan §9.6). Later phases
-// (users, products, orders, payments, reviews, stats) mount here too.
+// (users, orders, payments, reviews, stats) mount here too.
 router.get('/seller-applications', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listApplications));
 router.patch(
   '/seller-applications/:id/approve',
@@ -27,6 +36,45 @@ router.patch(
   verifyToken,
   verifyAdmin,
   asyncHandler(rejectApplication)
+);
+
+// Product moderation — sellers can never reach these routes (plan §7.1).
+router.get('/products', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listProducts));
+router.get('/products/:id', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(getProduct));
+router.patch(
+  '/products/:id/approve',
+  ensureDatabase,
+  verifyToken,
+  verifyAdmin,
+  asyncHandler(approveProduct)
+);
+router.patch(
+  '/products/:id/reject',
+  ensureDatabase,
+  verifyToken,
+  verifyAdmin,
+  asyncHandler(rejectProduct)
+);
+router.patch(
+  '/products/:id/archive',
+  ensureDatabase,
+  verifyToken,
+  verifyAdmin,
+  asyncHandler(archiveProduct)
+);
+router.patch(
+  '/products/:id/restore',
+  ensureDatabase,
+  verifyToken,
+  verifyAdmin,
+  asyncHandler(restoreProduct)
+);
+router.delete(
+  '/products/:id',
+  ensureDatabase,
+  verifyToken,
+  verifyAdmin,
+  asyncHandler(deleteProduct)
 );
 
 export default router;
