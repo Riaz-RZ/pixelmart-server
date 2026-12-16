@@ -1,0 +1,3164 @@
+openapi: 3.0.3
+info:
+  title: PixelMart API
+  version: '1.0.0'
+  description: |
+    REST API contract for **PixelMart — Digital Product Marketplace** (multi-vendor,
+    digital goods). This specification is the machine-readable mirror of
+    `docs/API_CONTRACT.md` and follows the approved `docs/IMPLEMENTATION_PLAN.md`
+    and `docs/DATABASE_SCHEMA.md`.
+
+    **Status: design contract only — no endpoints are implemented yet.**
+
+    ## Envelopes
+    Every endpoint of this service (except the raw Stripe webhook) returns:
+
+    ```json
+    { "success": true, "message": "…", "data": { } }
+    ```
+
+    or on failure:
+
+    ```json
+    { "success": false, "message": "…", "code": "VALIDATION_ERROR" }
+    ```
+
+    Better Auth endpoints under `/api/auth/*` are **external** (served by the Next.js
+    app) and return Better Auth's native shapes. They are documented here for
+    integration completeness; path-level `servers` point at the auth server.
+
+    ## Authentication
+    `Authorization: Bearer <JWT>` — JWT issued by Better Auth (`GET /api/auth/token`),
+    verified offline against `GET {BETTER_AUTH_URL}/api/auth/jwks` (EdDSA), then the
+    user document is loaded for fresh `role`/`status` (blocked users are rejected
+    immediately; DB role wins over the token claim).
+
+    ## Pagination
+    List endpoints accept `page` (≥1, default 1) and `limit` (1–50, default 12) and
+    return `data.<entity>[]` plus `data.pagination = { total, page, limit, totalPages }`.
+  contact:
+    name: PixelMart backend
+    url: https://github.com/example/pixelmart-server
+servers:
+  - url: 'https://<api-domain>'
+    description: PixelMart Express API (Vercel) — this contract
+tags:
+  - name: Health
+  - name: Auth
+    description: Better Auth on the Next.js app (external to this service)
+  - name: Users
+  - name: Wishlist
+  - name: Cart
+  - name: Seller Applications
+  - name: Categories
+  - name: Products
+  - name: Sellers
+  - name: Orders
+  - name: Payments
+  - name: Downloads
+  - name: Reviews
+  - name: Seller Dashboard
+  - name: Admin
+  - name: AI
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      x-access: public
+      security: []
+      responses:
+        '200':
+          description: Service is running (no DB or secret details exposed)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: PixelMart API is running }
+                  data:
+                    type: object
+                    properties:
+                      status: { type: string, example: OK }
+
+  /api/auth/sign-up/email:
+    servers:
+      - url: 'https://<client-domain>'
+        description: Better Auth on the Next.js app (external)
+    post:
+      tags: [Auth]
+      summary: Email/password registration (external)
+      description: |
+        Creates the user with `role: "buyer"` and `status: "active"` forced server-side;
+        clients can never choose a role. Password rule: ≥6 chars, ≥1 uppercase,
+        ≥1 lowercase. Returns Better Auth's native shape (not the API envelope).
+      x-access: public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120, example: Rafi Ahmed }
+                email: { type: string, format: email, example: rafi@example.com }
+                password:
+                  type: string
+                  minLength: 6
+                  description: Must contain ≥1 uppercase and ≥1 lowercase letter.
+                  example: Secret1
+                image: { type: string, description: Direct image link or imgbb URL. }
+      responses:
+        '200':
+          description: User created (Better Auth native shape)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400':
+          description: Validation failed (weak password, duplicate email)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/auth/sign-in/email:
+    servers:
+      - url: 'https://<client-domain>'
+        description: Better Auth on the Next.js app (external)
+    post:
+      tags: [Auth]
+      summary: Email/password sign-in (external)
+      x-access: public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: Signed in (Better Auth native shape; session cookie set)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/auth/sign-in/social:
+    servers:
+      - url: 'https://<client-domain>'
+        description: Better Auth on the Next.js app (external)
+    post:
+      tags: [Auth]
+      summary: Google social sign-in (external)
+      description: 'Google registrations also receive `role: "buyer"` by default.'
+      x-access: public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider]
+              properties:
+                provider: { type: string, enum: [google] }
+                callbackURL: { type: string, format: uri }
+      responses:
+        '200':
+          description: Redirect/authorization payload (Better Auth native shape)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/auth/sign-out:
+    servers:
+      - url: 'https://<client-domain>'
+        description: Better Auth on the Next.js app (external)
+    post:
+      tags: [Auth]
+      summary: Sign out (external)
+      description: Invalidates the session cookie. The client also discards its cached JWT.
+      x-access: auth
+      security: []
+      responses:
+        '200':
+          description: Signed out (Better Auth native shape)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/auth/token:
+    servers:
+      - url: 'https://<client-domain>'
+        description: Better Auth on the Next.js app (external)
+    get:
+      tags: [Auth]
+      summary: Issue the API JWT (external)
+      description: |
+        Provided by Better Auth's `jwt()` plugin. The client caches the token with its
+        `exp` and sends it as `Authorization: Bearer <jwt>` to this API.
+      x-access: auth
+      security: []
+      responses:
+        '200':
+          description: JWT for API calls
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: { type: string, example: eyJhbGciOiJFZERTQSJ9… }
+        '401':
+          description: No valid session
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/auth/get-session:
+    servers:
+      - url: 'https://<client-domain>'
+        description: Better Auth on the Next.js app (external)
+    get:
+      tags: [Auth]
+      summary: Current session (external)
+      x-access: auth
+      security: []
+      responses:
+        '200':
+          description: Session object or null
+          content:
+            application/json:
+              schema: { type: object, nullable: true, additionalProperties: true }
+
+  /api/auth/jwks:
+    servers:
+      - url: 'https://<client-domain>'
+        description: Better Auth on the Next.js app (external)
+    get:
+      tags: [Auth]
+      summary: JSON Web Key Set consumed by verifyToken (external)
+      x-access: public
+      security: []
+      responses:
+        '200':
+          description: JWKS document (cached by the Express API)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/users/me:
+    get:
+      tags: [Users]
+      summary: Current user profile
+      x-access: auth
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Profile from DB (never from the client)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Profile fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/AccountBlocked' }
+    patch:
+      tags: [Users]
+      summary: Update own profile (allowlist)
+      description: |
+        Allowed fields: `name`, `phone`, `bio`, `image`. `role`, `status`, `email` and
+        every other field are silently dropped — users can never self-grant privileges.
+      x-access: auth
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                phone: { type: string, maxLength: 30, nullable: true }
+                bio: { type: string, maxLength: 500, nullable: true }
+                image: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Profile updated successfully }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/users/me/stats:
+    get:
+      tags: [Users, Orders]
+      summary: Buyer dashboard overview
+      description: Total purchases, total spent, downloadable count, reviews, recents — aggregated from the caller's own orders/reviews only.
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Buyer statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Stats fetched successfully }
+                  data: { $ref: '#/components/schemas/BuyerStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/users/me/wishlist:
+    get:
+      tags: [Wishlist]
+      summary: List wished products
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Approved products in the wishlist (not paginated)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Wishlist fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Wishlist]
+      summary: Add product to wishlist (idempotent)
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [productId]
+              properties:
+                productId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+      responses:
+        '200':
+          description: Added (duplicates are a no-op success — $addToSet)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Added to wishlist }
+                  data:
+                    type: object
+                    properties:
+                      productIds:
+                        type: array
+                        items: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/users/me/wishlist/{productId}:
+    delete:
+      tags: [Wishlist]
+      summary: Remove product from wishlist
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+      responses:
+        '200':
+          description: Removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Removed from wishlist }
+                  data:
+                    type: object
+                    properties:
+                      productIds:
+                        type: array
+                        items: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/users/me/cart:
+    get:
+      tags: [Cart]
+      summary: Get persisted cart (optional feature)
+      description: Baseline cart is client-side; this endpoint exists only if server-side persistence is enabled (embedded in `user.cart` — no extra collection).
+      x-access: auth
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current cart
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Cart fetched successfully }
+                  data: { $ref: '#/components/schemas/CartState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [Cart]
+      summary: Replace persisted cart (optional feature)
+      x-access: auth
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items: { $ref: '#/components/schemas/CartItem' }
+      responses:
+        '200':
+          description: Cart replaced (product ids validated against approved products; quantity clamped 1–5)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Cart updated successfully }
+                  data: { $ref: '#/components/schemas/CartState' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/users/me/cart/{productId}:
+    delete:
+      tags: [Cart]
+      summary: Remove one cart item (optional feature)
+      x-access: auth
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+      responses:
+        '200':
+          description: Item removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Cart updated successfully }
+                  data: { $ref: '#/components/schemas/CartState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/seller-applications:
+    post:
+      tags: [Seller Applications]
+      summary: Submit or re-submit a seller application
+      description: |
+        Buyer only. A `pending` application already exists → 409. A `rejected` application
+        is replaced (`rejected → pending`). Approval (admin) flips `user.role` to `seller`
+        atomically; pending/rejected applicants keep the `buyer` role and therefore cannot
+        reach any seller dashboard route.
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [storeName, storeDescription]
+              properties:
+                storeName: { type: string, minLength: 3, maxLength: 80, example: Rafi Designs }
+                storeDescription: { type: string, minLength: 10, maxLength: 1000 }
+                website: { type: string, format: uri, nullable: true }
+                motivation: { type: string, maxLength: 1000, nullable: true }
+      responses:
+        '201':
+          description: Application stored as pending
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Application submitted successfully }
+                  data:
+                    type: object
+                    properties:
+                      application: { $ref: '#/components/schemas/SellerApplication' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/seller-applications/me:
+    get:
+      tags: [Seller Applications]
+      summary: Own application status
+      x-access: auth
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Application status, or status "none" when never applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Application fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      application:
+                        oneOf:
+                          - $ref: '#/components/schemas/SellerApplication'
+                          - type: object
+                            properties:
+                              status: { type: string, enum: [none] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/categories:
+    get:
+      tags: [Categories]
+      summary: Category list for dropdowns and filters
+      description: Constant server-side list — there is no categories collection (six-collection rule).
+      x-access: public
+      security: []
+      responses:
+        '200':
+          description: Categories
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Categories fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      categories:
+                        type: array
+                        items: { $ref: '#/components/schemas/Category' }
+
+  /api/products:
+    get:
+      tags: [Products]
+      summary: Search / filter / sort / paginate approved products
+      description: |
+        Challenge-1 endpoint: `q` + all filters + `sort` + `page`/`limit` compose into a
+        single MongoDB query; `pagination.total` reflects the filtered count. Only
+        `status: "approved"` products are returned to public callers.
+      x-access: public
+      security: []
+      parameters:
+        - name: q
+          in: query
+          description: 2–100 chars; matches name, shortDescription, tags, sellerName, software (case-insensitive, regex-escaped server-side).
+          schema: { type: string, minLength: 2, maxLength: 100, example: dashboard }
+        - name: category
+          in: query
+          schema: { type: string, enum: [website-templates, ui-kits, source-code, graphics, illustrations, e-books, presentations, icons, fonts, photos, other] }
+        - name: minPrice
+          in: query
+          schema: { type: number, minimum: 0, example: 10 }
+        - name: maxPrice
+          in: query
+          schema: { type: number, minimum: 0, example: 50 }
+        - name: minRating
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 5, example: 4 }
+        - name: fileType
+          in: query
+          schema: { type: string, enum: [zip, pdf, psd, ai, fig, sketch, svg, epub, pptx, docx, mp4, other] }
+        - name: software
+          in: query
+          schema: { type: string, example: Figma }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [price_asc, price_desc, newest, best_selling, rating], default: newest }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Matching products
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Products fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/products/featured:
+    get:
+      tags: [Products]
+      summary: Featured products (home section, fixed 6)
+      x-access: public
+      security: []
+      responses:
+        '200':
+          description: 6 approved products (newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Featured products fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        maxItems: 6
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+
+  /api/products/trending:
+    get:
+      tags: [Products]
+      summary: Trending products by totalSales
+      x-access: public
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 20, default: 8 }
+      responses:
+        '200':
+          description: Approved products ordered by totalSales
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Trending products fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+
+  /api/products/recent:
+    get:
+      tags: [Products]
+      summary: Recently added products
+      x-access: public
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 20, default: 8 }
+      responses:
+        '200':
+          description: Approved products ordered by createdAt desc
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Recent products fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+
+  /api/products/by-ids:
+    get:
+      tags: [Products]
+      summary: Fetch up to 3 products (comparison feature)
+      x-access: public
+      security: []
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          description: Comma-separated list of 1–3 product ids; missing/unapproved ids are omitted.
+          schema: { type: string, example: '675f11aa2b3c4d5e6f7a8b9c,675f22bb2b3c4d5e6f7a8b9d' }
+      responses:
+        '200':
+          description: Products found (request order preserved)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Products fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        maxItems: 3
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /api/products/{id}:
+    get:
+      tags: [Products]
+      summary: Product detail (public, approved only)
+      x-access: public
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Full public product projection
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: Missing **or not approved** (no status leak)
+
+  /api/products/{id}/reviews:
+    get:
+      tags: [Products, Reviews]
+      summary: Reviews for the product detail page
+      x-access: public
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+        - name: sort
+          in: query
+          schema: { type: string, enum: [newest, oldest, rating_desc], default: newest }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Active reviews (public projection — no buyerId/orderId)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Reviews fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      reviews:
+                        type: array
+                        items: { $ref: '#/components/schemas/Review' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/reviews/featured:
+    get:
+      tags: [Reviews]
+      summary: Home "Customer Reviews" section
+      x-access: public
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          description: Minimum 4 so the client can render at least four genuine reviews.
+          schema: { type: integer, minimum: 4, maximum: 20, default: 8 }
+      responses:
+        '200':
+          description: Active reviews (public projection)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Reviews fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      reviews:
+                        type: array
+                        items: { $ref: '#/components/schemas/Review' }
+
+  /api/sellers/featured:
+    get:
+      tags: [Sellers]
+      summary: Featured creators (home section)
+      x-access: public
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 12, default: 6 }
+      responses:
+        '200':
+          description: Sellers ranked by approved product count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Featured sellers fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      sellers:
+                        type: array
+                        items: { $ref: '#/components/schemas/SellerPublic' }
+
+  /api/sellers/{id}:
+    get:
+      tags: [Sellers]
+      summary: Public store profile with approved listings
+      x-access: public
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Store profile + paginated approved products
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Seller fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      seller: { $ref: '#/components/schemas/SellerPublic' }
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: No such user, or user is not a seller
+
+  /api/orders/checkout:
+    post:
+      tags: [Orders, Payments]
+      summary: Create order + Stripe Checkout Session (server-priced)
+      description: |
+        The cart is submitted here; **all money is computed server-side** from the
+        `products` collection (client prices are ignored). Per item: `unitPricePaid =
+        effectivePrice`, commission snapshot 10% platform / 90% seller. Creates the order
+        (`status: pending`, `payment.status: pending`) and a Stripe Checkout Session with
+        `metadata.orderId`. Returns the hosted Stripe URL.
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    required: [productId]
+                    properties:
+                      productId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+                      quantity: { type: integer, minimum: 1, maximum: 5, default: 1 }
+                couponCode: { type: string, maxLength: 40, description: Validated server-side only when the optional coupon feature is enabled. }
+      responses:
+        '201':
+          description: Order created and Stripe URL returned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Checkout session created }
+                  data:
+                    type: object
+                    properties:
+                      order:
+                        type: object
+                        properties:
+                          _id: { type: string }
+                          orderNo: { type: string, example: PM-7K2Q9F }
+                          status: { type: string, enum: [pending] }
+                          subtotal: { type: number, example: 19 }
+                          discountTotal: { type: number, example: 0 }
+                          total: { type: number, example: 19 }
+                          currency: { type: string, example: usd }
+                          createdAt: { type: string, format: date-time }
+                      checkout:
+                        type: object
+                        properties:
+                          url: { type: string, format: uri, example: 'https://checkout.stripe.com/c/pay/cs_…' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/orders:
+    get:
+      tags: [Orders]
+      summary: My purchases (buyer dashboard)
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, paid, failed, cancelled] }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Own orders only (ownership enforced by buyerId filter)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Orders fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      orders:
+                        type: array
+                        items: { $ref: '#/components/schemas/Order' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/orders/{id}:
+    get:
+      tags: [Orders]
+      summary: Order detail + transaction info
+      description: Path id accepts a 24-hex `_id` **or** an `orderNo` (`PM-…`). Another buyer's order returns 404 (private resource — prevents id enumeration).
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, example: PM-7K2Q9F }
+      responses:
+        '200':
+          description: Own order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Order fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      order: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/payments/status:
+    get:
+      tags: [Payments]
+      summary: Read-only payment poller for the success page
+      description: Returns only a boolean; performs no Stripe calls and no writes. The success page polls until the webhook lands.
+      x-access: public
+      security: []
+      parameters:
+        - name: sessionId
+          in: query
+          required: true
+          schema: { type: string, example: cs_test_a1b2c3 }
+      responses:
+        '200':
+          description: Whether the webhook recorded the payment
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Payment recorded }
+                  data:
+                    type: object
+                    properties:
+                      recorded: { type: boolean, example: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /api/webhooks/stripe:
+    post:
+      tags: [Payments]
+      summary: Stripe webhook — the source of truth for paid orders
+      description: |
+        Mounted with `express.raw` **before** `express.json` so the signature is verified
+        against the exact bytes. Only `checkout.session.completed` with
+        `payment_status: "paid"` transitions the order: amount/currency are verified
+        against `order.total`, then an atomic idempotent update runs (unique
+        `payment.sessionId` index makes Stripe retries no-ops). There is deliberately no
+        endpoint that can mark an order paid manually.
+      x-access: public (stripe signature)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Raw Stripe event payload (verified via the `stripe-signature` header).
+              additionalProperties: true
+      responses:
+        '200':
+          description: Event handled or intentionally ignored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean, example: true }
+        '400':
+          description: Invalid webhook signature
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean, example: false }
+                  error: { type: string, example: Invalid webhook signature }
+
+  /api/downloads/{productId}:
+    get:
+      tags: [Downloads]
+      summary: Purchase-gated download URL
+      description: |
+        Requires an active buyer who owns a **paid** order (`status=paid`,
+        `payment.status=paid`) containing the product. Returns a presigned URL with a
+        TTL ≤ 5 minutes plus `fileName`/`fileSize`; increments
+        `items[].downloads.{count,lastAt}`. `file.key` and permanent URLs are never
+        returned.
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+      responses:
+        '200':
+          description: Short-lived download URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Download ready }
+                  data:
+                    type: object
+                    properties:
+                      url: { type: string, format: uri, description: Presigned URL, TTL ≤ 300 s. }
+                      expiresAt: { type: string, format: date-time }
+                      fileName: { type: string, example: nebula-ui-kit.zip }
+                      fileSize: { type: string, example: 24.5 MB }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: Not purchased, order not paid, or account blocked
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/reviews/me:
+    get:
+      tags: [Reviews]
+      summary: My reviews (buyer dashboard)
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Own reviews (author projection incl. orderId)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Reviews fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      reviews:
+                        type: array
+                        items: { $ref: '#/components/schemas/Review' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/reviews:
+    post:
+      tags: [Reviews]
+      summary: Submit a review (verified purchase only)
+      description: |
+        Eligibility checked server-side: product approved; requester is not the product's
+        seller; a paid order for the requester contains the product; no existing active
+        review for (product, buyer) — partial unique index is the race backstop (409).
+        Creates/updates the review and recomputes `products.rating {avg,count}`.
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [productId, rating, comment]
+              properties:
+                productId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+                rating: { type: integer, minimum: 1, maximum: 5, example: 5 }
+                comment: { type: string, minLength: 2, maxLength: 1000 }
+      responses:
+        '201':
+          description: Review created; product rating recomputed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Review submitted successfully }
+                  data:
+                    type: object
+                    properties:
+                      review: { $ref: '#/components/schemas/Review' }
+                      productRating:
+                        type: object
+                        properties:
+                          avg: { type: number, example: 4.7 }
+                          count: { type: integer, example: 13 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: Not a verified purchaser, seller reviewing own product, or blocked
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: An active review for this product already exists
+
+  /api/reviews/{id}:
+    patch:
+      tags: [Reviews]
+      summary: Update own review
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                comment: { type: string, minLength: 2, maxLength: 1000 }
+      responses:
+        '200':
+          description: Updated; product rating recomputed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Review updated successfully }
+                  data:
+                    type: object
+                    properties:
+                      review: { $ref: '#/components/schemas/Review' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: Not the author
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Reviews]
+      summary: Delete own review
+      x-access: buyer
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Deleted; product rating recomputed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Review deleted successfully }
+                  data:
+                    type: object
+                    properties:
+                      deleted: { type: boolean, example: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: Not the author
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/seller/products/upload-url:
+    post:
+      tags: [Seller Dashboard]
+      summary: Presigned direct upload for the private product file
+      description: |
+        The client uploads **directly to private storage** (R2/S3) with the returned URL —
+        large files never pass through Vercel's request-body limit. Conditions:
+        content-length range (≤ 500 MB) and content-type. The bucket stays private; the
+        server later HEAD-verifies the object before accepting it on product create/update.
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fileName, mimeType, sizeBytes]
+              properties:
+                fileName: { type: string, minLength: 1, maxLength: 200, description: Basename only — path segments rejected., example: nebula-ui-kit.zip }
+                mimeType: { type: string, example: application/zip }
+                sizeBytes: { type: integer, minimum: 1, maximum: 524288000 }
+      responses:
+        '201':
+          description: Upload instructions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Upload URL created }
+                  data:
+                    type: object
+                    properties:
+                      key: { type: string, example: 'products/675f0c/675f11/9f3a-….zip' }
+                      method: { type: string, enum: [PUT] }
+                      uploadUrl: { type: string, format: uri }
+                      expiresAt: { type: string, format: date-time }
+                      headers:
+                        type: object
+                        additionalProperties: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/seller/products:
+    get:
+      tags: [Seller Dashboard]
+      summary: My products (all statuses)
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, approved, rejected, archived] }
+        - name: q
+          in: query
+          schema: { type: string, minLength: 2, maxLength: 100 }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [newest, price_asc, price_desc, best_selling, rating], default: newest }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Own products only (sellerId filter), owner projection with status/rejectionReason
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Products fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/Product' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Seller Dashboard]
+      summary: Create product (saved as pending)
+      description: |
+        Sellers can never approve their own products — status is forced to `pending`.
+        The server HEAD-verifies the object at `file.key` (exists, size, mime match),
+        computes `effectivePrice`, and denormalizes `sellerName`.
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, category, shortDescription, fullDescription, thumbnail, file, fileType, fileSize, regularPrice, tags]
+              properties:
+                name: { type: string, minLength: 3, maxLength: 120 }
+                category: { type: string, enum: [website-templates, ui-kits, source-code, graphics, illustrations, e-books, presentations, icons, fonts, photos, other] }
+                software: { type: string, nullable: true, example: Figma }
+                shortDescription: { type: string, minLength: 10, maxLength: 300 }
+                fullDescription: { type: string, minLength: 20, maxLength: 5000 }
+                thumbnail: { type: string, format: uri }
+                previewImages:
+                  type: array
+                  maxItems: 8
+                  items: { type: string, format: uri }
+                file:
+                  type: object
+                  required: [key, mimeType, sizeBytes, originalName]
+                  properties:
+                    key: { type: string, description: Server-issued storage key from upload-url. }
+                    mimeType: { type: string }
+                    sizeBytes: { type: integer }
+                    originalName: { type: string }
+                fileType: { type: string, enum: [zip, pdf, psd, ai, fig, sketch, svg, epub, pptx, docx, mp4, other] }
+                fileSize: { type: string, example: 24.5 MB }
+                regularPrice: { type: number, minimum: 0, maximum: 9999, example: 29 }
+                discountPrice: { type: number, minimum: 0, exclusiveMaximum: true, nullable: true, example: 19 }
+                tags:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items: { type: string, maxLength: 30 }
+      responses:
+        '201':
+          description: Product created with status "pending"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product submitted for approval }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: Validation failed, or uploaded object missing/mismatched
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/seller/products/{id}:
+    get:
+      tags: [Seller Dashboard]
+      summary: Own product detail (incl. rejection reason)
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Owner projection (status, rejectionReason, file metadata without key)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: Not the owner
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Seller Dashboard]
+      summary: Update own product (important edits re-enter pending)
+      description: |
+        Allowlisted fields only. Important fields (`name`, `category`, `regularPrice`,
+        `discountPrice`, `shortDescription`, `fullDescription`, `tags`, `fileType`,
+        `file`, `software`) reset `status → pending` and clear `rejectionReason`
+        (re-approval required). Thumbnail/preview edits keep the current status.
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Any subset of the create-product body (file re-attach allowed via the upload-url flow).
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated product (status reflects possible re-approval reset)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product updated successfully }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Seller Dashboard]
+      summary: Archive or delete own product
+      description: Products with `totalSales > 0` are archived (history preserved); only never-sold products are hard-deleted.
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Archived (product returned) or deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product archived }
+                  data:
+                    oneOf:
+                      - type: object
+                        properties:
+                          product: { $ref: '#/components/schemas/Product' }
+                      - type: object
+                        properties:
+                          deleted: { type: boolean, example: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/seller/products/{id}/versions:
+    patch:
+      tags: [Seller Dashboard]
+      summary: Publish a product update note (optional feature)
+      description: Appends `{ version, note, at }`; buyers compare it against their purchase date in the download area.
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, minLength: 10, maxLength: 500 }
+      responses:
+        '200':
+          description: Version note appended
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Update note published }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/seller/sales:
+    get:
+      tags: [Seller Dashboard]
+      summary: Sales table for the seller's own items (paid orders only)
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Order ID, product, date, quantity, gross, commission, net — aggregated from orders.items.sellerId
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Sales fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      sales:
+                        type: array
+                        items: { $ref: '#/components/schemas/SaleRow' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/seller/earnings:
+    get:
+      tags: [Seller Dashboard]
+      summary: Gross / 10% commission / 90% net earnings + history
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Summary over verified paid orders + paginated history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Earnings fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      summary:
+                        type: object
+                        properties:
+                          grossSales: { type: number, example: 893 }
+                          commission: { type: number, example: 89.3 }
+                          netEarnings: { type: number, example: 803.7 }
+                          currency: { type: string, example: usd }
+                          paidItems: { type: integer, example: 47 }
+                      history:
+                        type: array
+                        items: { $ref: '#/components/schemas/SaleRow' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/seller/stats:
+    get:
+      tags: [Seller Dashboard]
+      summary: Seller dashboard overview (aggregation pipelines)
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Product counts by status, sales/earnings/average rating, monthly series, best sellers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Stats fetched successfully }
+                  data: { $ref: '#/components/schemas/SellerStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/seller/reviews:
+    get:
+      tags: [Seller Dashboard, Reviews]
+      summary: Reviews on the seller's own products (read-only)
+      description: Filterable by product and rating. Sellers cannot edit or delete customer reviews.
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: productId
+          in: query
+          description: Must belong to the requesting seller.
+          schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        - name: rating
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 5 }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Reviews for own products
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Reviews fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      reviews:
+                        type: array
+                        items: { $ref: '#/components/schemas/Review' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: Product not owned by this seller
+
+  /api/seller/profile:
+    patch:
+      tags: [Seller Dashboard]
+      summary: Update store/profile settings
+      description: A `storeName` change backfills `sellerName` across the seller's products (and keeps review display consistent).
+      x-access: seller
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                storeName: { type: string, minLength: 3, maxLength: 80 }
+                storeDescription: { type: string, minLength: 10, maxLength: 1000 }
+                phone: { type: string, maxLength: 30, nullable: true }
+                bio: { type: string, maxLength: 500, nullable: true }
+                image: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Profile updated successfully }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/stats:
+    get:
+      tags: [Admin]
+      summary: Admin dashboard overview (live aggregations, no dummy data)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Totals, monthly sales/revenue, registrations, category distribution
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Stats fetched successfully }
+                  data: { $ref: '#/components/schemas/AdminStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/admin/users:
+    get:
+      tags: [Admin]
+      summary: User management list
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, minLength: 2, maxLength: 100 }
+        - name: role
+          in: query
+          schema: { type: string, enum: [buyer, seller, admin] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, blocked] }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: 'Users (list projection: _id, name, email, role, status, image, createdAt)'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Users fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      users:
+                        type: array
+                        items: { $ref: '#/components/schemas/User' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/users/{id}:
+    get:
+      tags: [Admin]
+      summary: User detail (incl. application info)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: User detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: User fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/users/{id}/role:
+    patch:
+      tags: [Admin]
+      summary: Change a user's role (within the three allowed roles)
+      description: Guarded — demoting or blocking the **last active admin** returns 409. Role changes are effective on the target's next request (DB wins over the JWT claim).
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [buyer, seller, admin] }
+      responses:
+        '200':
+          description: Role updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Role updated successfully }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: Last active admin cannot be demoted
+
+  /api/admin/users/{id}/status:
+    patch:
+      tags: [Admin]
+      summary: Block / unblock a user
+      description: Blocked users immediately lose every authenticated action (verifyToken re-reads status per request).
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [active, blocked] }
+      responses:
+        '200':
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: User blocked successfully }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: Last active admin cannot be blocked
+
+  /api/admin/seller-applications:
+    get:
+      tags: [Admin, Seller Applications]
+      summary: Review seller applications
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, approved, rejected] }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Applications with applicant info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Applications fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      applications:
+                        type: array
+                        items: { $ref: '#/components/schemas/SellerApplication' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/seller-applications/{id}/approve:
+    patch:
+      tags: [Admin, Seller Applications]
+      summary: Approve an application (atomic buyer → seller)
+      description: 'Path `id` is the **user id**. Single update: application → approved, `role → seller`, store fields copied to the profile.'
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Application approved, user is now a seller
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Seller application approved }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: No application for this user
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: Application already decided
+
+  /api/admin/seller-applications/{id}/reject:
+    patch:
+      tags: [Admin, Seller Applications]
+      summary: Reject an application (reason required)
+      description: Path `id` is the **user id**. The reason is shown to the applicant; role stays `buyer`.
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 5, maxLength: 500 }
+      responses:
+        '200':
+          description: Application rejected
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Seller application rejected }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/admin/products:
+    get:
+      tags: [Admin]
+      summary: Product management (all statuses)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, minLength: 2, maxLength: 100 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, approved, rejected, archived] }
+        - name: category
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: All products with seller names
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Products fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/Product' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/products/{id}:
+    get:
+      tags: [Admin]
+      summary: Product detail (admin projection)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Full admin projection (incl. rejectionReason, reviewedBy)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Admin]
+      summary: Delete a product
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product deleted successfully }
+                  data:
+                    type: object
+                    properties:
+                      deleted: { type: boolean, example: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/products/{id}/approve:
+    patch:
+      tags: [Admin]
+      summary: Approve a product (sellers can never do this)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Product approved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product approved }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/products/{id}/reject:
+    patch:
+      tags: [Admin]
+      summary: Reject a product (reason required, shown to seller)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 5, maxLength: 500, example: Thumbnail is blurry and does not match the description. }
+      responses:
+        '200':
+          description: Product rejected with reason
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product rejected }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/products/{id}/archive:
+    patch:
+      tags: [Admin]
+      summary: Archive a product (hidden from public)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Archived
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product archived }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/products/{id}/restore:
+    patch:
+      tags: [Admin]
+      summary: Restore an archived product (→ pending for re-approval)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Restored to pending
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Product restored }
+                  data:
+                    type: object
+                    properties:
+                      product: { $ref: '#/components/schemas/Product' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/orders:
+    get:
+      tags: [Admin, Orders]
+      summary: Order management (search by order id / buyer email, filter by status)
+      description: 'Search `q` accepts an `orderNo` (`PM-…`), a 24-hex `_id`, or a buyer-email substring. There is deliberately **no** endpoint that changes order/payment status.'
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, minLength: 2, maxLength: 100 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, paid, failed, cancelled] }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Orders with buyer info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Orders fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      orders:
+                        type: array
+                        items: { $ref: '#/components/schemas/Order' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/orders/{id}:
+    get:
+      tags: [Admin, Orders]
+      summary: Order detail (monitor activities)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, example: PM-7K2Q9F }
+      responses:
+        '200':
+          description: Full order with payment validation details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Order fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      order: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/payments:
+    get:
+      tags: [Admin, Payments]
+      summary: Payment management (search by transaction id, filter by status)
+      description: Projects only safe fields — no card data, no raw gateway payloads, no session secrets.
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: q
+          in: query
+          description: Transaction id substring.
+          schema: { type: string, minLength: 2, maxLength: 100 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, paid, failed, refunded] }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Payment summaries with validation dates
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Payments fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      payments:
+                        type: array
+                        items: { $ref: '#/components/schemas/PaymentSummary' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/reviews:
+    get:
+      tags: [Admin, Reviews]
+      summary: Review moderation list
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, removed] }
+        - name: productId
+          in: query
+          schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        - name: rating
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 5 }
+        - $ref: '#/components/parameters/Page'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: All reviews with product and buyer info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Reviews fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      reviews:
+                        type: array
+                        items: { $ref: '#/components/schemas/Review' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/admin/reviews/{id}:
+    delete:
+      tags: [Admin, Reviews]
+      summary: Remove a review (soft delete, moderation reason required)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 5, maxLength: 500, example: Spam / promotional content. }
+      responses:
+        '200':
+          description: Review marked removed with reason
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Review removed }
+                  data:
+                    type: object
+                    properties:
+                      review: { $ref: '#/components/schemas/Review' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/reviews/{id}/restore:
+    patch:
+      tags: [Admin, Reviews]
+      summary: Restore a removed review
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Review active again
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Review restored }
+                  data:
+                    type: object
+                    properties:
+                      review: { $ref: '#/components/schemas/Review' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/coupons:
+    get:
+      tags: [Admin]
+      summary: List platform coupons (optional feature)
+      description: Coupons are embedded in the designated admin user document (`user.platform.coupons`) — the six-collection rule is unchanged.
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Coupons
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Coupons fetched successfully }
+                  data:
+                    type: object
+                    properties:
+                      coupons:
+                        type: array
+                        items: { $ref: '#/components/schemas/Coupon' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Admin]
+      summary: Create a coupon (optional feature)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, type, value, expiresAt, usageLimit]
+              properties:
+                code: { type: string, minLength: 2, maxLength: 40, example: SAVE10 }
+                type: { type: string, enum: [percent, fixed] }
+                value: { type: number, exclusiveMinimum: 0, example: 10 }
+                expiresAt: { type: string, format: date-time }
+                usageLimit: { type: integer, minimum: 1, example: 100 }
+                active: { type: boolean, default: true }
+      responses:
+        '201':
+          description: Coupon created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Coupon created }
+                  data:
+                    type: object
+                    properties:
+                      coupon: { $ref: '#/components/schemas/Coupon' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/admin/coupons/{id}:
+    patch:
+      tags: [Admin]
+      summary: Update a coupon (optional feature)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Any subset of the create-coupon body.
+              additionalProperties: true
+      responses:
+        '200':
+          description: Coupon updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Coupon updated }
+                  data:
+                    type: object
+                    properties:
+                      coupon: { $ref: '#/components/schemas/Coupon' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Admin]
+      summary: Delete a coupon (optional feature)
+      x-access: admin
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Coupon deleted }
+                  data:
+                    type: object
+                    properties:
+                      deleted: { type: boolean, example: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/ai/recommendations:
+    post:
+      tags: [AI]
+      summary: AI-powered product recommendations
+      description: |
+        Rate-limited (10 / 5 min / IP). Server flow: sanitize query → candidate set
+        (keyword search results, else top approved by rating/sales, ≤30) → prompt with
+        lean product data → provider call with a 10 s timeout → parse a JSON id list →
+        **intersect with candidate ids** (model output is never trusted) → load products.
+        Provider failure returns 502 **with fallback keyword results** in `data`.
+      x-access: public (rate-limited)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, minLength: 2, maxLength: 300, example: minimal dark dashboard template for a finance app }
+                limit: { type: integer, minimum: 1, maximum: 12, default: 6 }
+      responses:
+        '200':
+          description: AI-ranked recommendations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Recommendations ready }
+                  data:
+                    type: object
+                    properties:
+                      source: { type: string, enum: [ai] }
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+                      explanation: { type: string, description: Optional plain-text rationale from the model. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/AiUpstream' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT from Better Auth (`GET /api/auth/token` on the auth server), verified against
+        `GET {BETTER_AUTH_URL}/api/auth/jwks` (EdDSA). The user's `role`/`status` are then
+        re-read from the database — the DB always wins.
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: 1-based page number.
+      schema: { type: integer, minimum: 1, default: 1 }
+    Limit:
+      name: limit
+      in: query
+      description: Page size (max 50).
+      schema: { type: integer, minimum: 1, maximum: 50, default: 12 }
+    IdPath:
+      name: id
+      in: path
+      required: true
+      description: 24-hex MongoDB `_id`.
+      schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: Invalid request data
+            code: VALIDATION_ERROR
+    Unauthorized:
+      description: Missing, invalid or expired token (or deleted user)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: A valid authentication token is required
+            code: UNAUTHENTICATED
+    Forbidden:
+      description: Insufficient role, failed ownership check, or not eligible
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: You do not have permission to perform this action
+            code: FORBIDDEN
+    AccountBlocked:
+      description: Account blocked by an administrator
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: Your account has been blocked. Contact support for help.
+            code: ACCOUNT_BLOCKED
+    NotFound:
+      description: Resource missing or not visible to the caller
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: Resource not found
+            code: NOT_FOUND
+    Conflict:
+      description: Business-rule conflict (duplicate review, pending application, last admin, duplicate coupon)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: The request conflicts with the current state
+            code: CONFLICT
+    RateLimited:
+      description: Rate limit exceeded (Retry-After header included)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: Too many requests. Please try again later.
+            code: RATE_LIMITED
+    ServerError:
+      description: Unexpected server error (no internals leaked)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: Something went wrong
+            code: INTERNAL_ERROR
+    Unavailable:
+      description: Database or auth infrastructure unreachable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example:
+            success: false
+            message: Service temporarily unavailable. Please try again.
+            code: SERVICE_UNAVAILABLE
+    AiUpstream:
+      description: |
+        AI provider failed or timed out. The error envelope **carries fallback keyword
+        results** in `data` so the UI can still render suggestions.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorEnvelope'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      source: { type: string, example: fallback }
+                      products:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProductSummary' }
+          example:
+            success: false
+            message: AI recommendations are temporarily unavailable. Showing keyword results instead.
+            code: AI_UPSTREAM_ERROR
+            data:
+              source: fallback
+              products: []
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [success, message, code]
+      properties:
+        success: { type: boolean, example: false }
+        message: { type: string, example: Something went wrong }
+        code:
+          type: string
+          enum:
+            - VALIDATION_ERROR
+            - UNAUTHENTICATED
+            - FORBIDDEN
+            - ACCOUNT_BLOCKED
+            - NOT_FOUND
+            - CONFLICT
+            - RATE_LIMITED
+            - INTERNAL_ERROR
+            - AI_UPSTREAM_ERROR
+            - SERVICE_UNAVAILABLE
+        data:
+          type: object
+          description: Only present on AI_UPSTREAM_ERROR (fallback results).
+    Pagination:
+      type: object
+      required: [total, page, limit, totalPages]
+      properties:
+        total: { type: integer, example: 128 }
+        page: { type: integer, example: 2 }
+        limit: { type: integer, example: 12 }
+        totalPages: { type: integer, example: 11 }
+    Category:
+      type: object
+      properties:
+        value: { type: string, example: ui-kits }
+        label: { type: string, example: UI Kits }
+    User:
+      type: object
+      properties:
+        _id: { type: string, example: '675f0c1a2b3c4d5e6f7a8b9c' }
+        name: { type: string, example: Rafi Ahmed }
+        email: { type: string, format: email, example: rafi@example.com }
+        role: { type: string, enum: [buyer, seller, admin] }
+        status: { type: string, enum: [active, blocked] }
+        image: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        bio: { type: string, nullable: true }
+        storeName: { type: string, nullable: true }
+        storeDescription: { type: string, nullable: true }
+        sellerApplication: { $ref: '#/components/schemas/SellerApplication' }
+        wishlist:
+          type: array
+          items: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ProductSummary:
+      type: object
+      description: Public projection of a product (card / list usage).
+      properties:
+        _id: { type: string, example: '675f11aa2b3c4d5e6f7a8b9c' }
+        sellerId: { type: string }
+        sellerName: { type: string, example: Rafi Designs }
+        name: { type: string, example: Nebula Dashboard UI Kit }
+        category: { type: string, example: ui-kits }
+        software: { type: string, nullable: true, example: Figma }
+        shortDescription: { type: string }
+        thumbnail: { type: string, format: uri }
+        previewImages:
+          type: array
+          items: { type: string, format: uri }
+        regularPrice: { type: number, example: 29 }
+        discountPrice: { type: number, nullable: true, example: 19 }
+        effectivePrice: { type: number, example: 19 }
+        fileType: { type: string, example: zip }
+        fileSize: { type: string, example: 24.5 MB }
+        tags:
+          type: array
+          items: { type: string }
+        rating:
+          type: object
+          properties:
+            avg: { type: number, example: 4.7 }
+            count: { type: integer, example: 12 }
+        totalSales: { type: integer, example: 47 }
+        status: { type: string, enum: [approved], example: approved }
+        createdAt: { type: string, format: date-time }
+    Product:
+      type: object
+      description: |
+        Full product. Owner/admin audiences additionally receive `rejectionReason`,
+        `reviewedAt`, `file` metadata (never `file.key`) and `versions[]`.
+        Public callers only ever see `status: "approved"` products.
+      properties:
+        _id: { type: string }
+        sellerId: { type: string }
+        sellerName: { type: string }
+        name: { type: string }
+        category: { type: string }
+        software: { type: string, nullable: true }
+        shortDescription: { type: string }
+        fullDescription: { type: string }
+        thumbnail: { type: string, format: uri }
+        previewImages:
+          type: array
+          items: { type: string, format: uri }
+        regularPrice: { type: number }
+        discountPrice: { type: number, nullable: true }
+        effectivePrice: { type: number }
+        fileType: { type: string }
+        fileSize: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        status: { type: string, enum: [pending, approved, rejected, archived] }
+        rejectionReason: { type: string, nullable: true }
+        reviewedAt: { type: string, format: date-time, nullable: true }
+        reviewedBy: { type: string, nullable: true }
+        file:
+          type: object
+          description: Private-file metadata. The storage `key` is never returned.
+          properties:
+            mimeType: { type: string }
+            sizeBytes: { type: integer }
+            originalName: { type: string }
+        versions:
+          type: array
+          description: Meaningful-update notes (optional feature).
+          items:
+            type: object
+            properties:
+              version: { type: integer }
+              note: { type: string }
+              at: { type: string, format: date-time }
+        rating:
+          type: object
+          properties:
+            avg: { type: number }
+            count: { type: integer }
+        totalSales: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    OrderItem:
+      type: object
+      properties:
+        productId: { type: string }
+        title: { type: string }
+        thumbnail: { type: string, format: uri }
+        category: { type: string }
+        fileType: { type: string }
+        sellerId: { type: string }
+        sellerName: { type: string }
+        unitPrice: { type: number, description: regularPrice at purchase time. }
+        unitPricePaid: { type: number, description: Effective price charged. }
+        quantity: { type: integer, example: 1 }
+        commissionAmount: { type: number, description: 10% platform commission snapshot. }
+        netAmount: { type: number, description: 90% seller net snapshot. }
+        downloads:
+          type: object
+          properties:
+            count: { type: integer, example: 2 }
+            lastAt: { type: string, format: date-time, nullable: true }
+    Payment:
+      type: object
+      description: 'Embedded payment record. Only the Stripe webhook/server verification writes `status: paid`.'
+      properties:
+        gateway: { type: string, enum: [stripe] }
+        status: { type: string, enum: [pending, paid, failed, refunded] }
+        amount: { type: number, example: 19 }
+        currency: { type: string, example: usd }
+        transactionId: { type: string, example: pi_1Qxyz }
+        validatedAt: { type: string, format: date-time, nullable: true }
+        failureReason: { type: string, example: '' }
+    Order:
+      type: object
+      properties:
+        _id: { type: string }
+        orderNo: { type: string, example: PM-7K2Q9F }
+        buyerId: { type: string }
+        buyerName: { type: string }
+        buyerEmail: { type: string, format: email }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderItem' }
+        subtotal: { type: number }
+        discountTotal: { type: number }
+        total: { type: number }
+        currency: { type: string, example: usd }
+        status: { type: string, enum: [pending, paid, failed, cancelled] }
+        payment: { $ref: '#/components/schemas/Payment' }
+        coupon:
+          type: object
+          description: Present only when a coupon was applied (optional feature).
+          properties:
+            code: { type: string }
+            type: { type: string, enum: [percent, fixed] }
+            value: { type: number }
+            amount: { type: number }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PaymentSummary:
+      type: object
+      description: Admin payment projection — safe fields only.
+      properties:
+        transactionId: { type: string, example: pi_1Qxyz }
+        orderNo: { type: string, example: PM-7K2Q9F }
+        buyer:
+          type: object
+          properties:
+            name: { type: string }
+            email: { type: string, format: email }
+        gateway: { type: string, example: stripe }
+        amount: { type: number, example: 19 }
+        currency: { type: string, example: usd }
+        status: { type: string, enum: [pending, paid, failed, refunded] }
+        validatedAt: { type: string, format: date-time, nullable: true }
+    Review:
+      type: object
+      properties:
+        _id: { type: string }
+        productId: { type: string }
+        productTitle: { type: string }
+        buyerId: { type: string, description: Present for author/admin/seller views only. }
+        buyerName: { type: string }
+        buyerImage: { type: string, nullable: true }
+        orderId: { type: string, description: Purchase proving eligibility — author/admin views only. }
+        rating: { type: integer, minimum: 1, maximum: 5, example: 5 }
+        comment: { type: string }
+        status: { type: string, enum: [active, removed] }
+        removalReason: { type: string, nullable: true, description: Admin moderation only. }
+        removedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    SellerApplication:
+      type: object
+      properties:
+        userId: { type: string }
+        user:
+          type: object
+          description: Included for admin views.
+          properties:
+            _id: { type: string }
+            name: { type: string }
+            email: { type: string, format: email }
+            image: { type: string, nullable: true }
+        status: { type: string, enum: [none, pending, approved, rejected] }
+        storeName: { type: string }
+        storeDescription: { type: string }
+        website: { type: string, format: uri, nullable: true }
+        motivation: { type: string, nullable: true }
+        submittedAt: { type: string, format: date-time, nullable: true }
+        reviewedAt: { type: string, format: date-time, nullable: true }
+        reviewedBy: { type: string, nullable: true }
+        rejectionReason: { type: string, nullable: true }
+    SellerPublic:
+      type: object
+      properties:
+        _id: { type: string }
+        name: { type: string }
+        storeName: { type: string }
+        storeDescription: { type: string, nullable: true }
+        image: { type: string, nullable: true }
+        bio: { type: string, nullable: true }
+        productCount: { type: integer, example: 8 }
+        averageRating: { type: number, nullable: true, example: 4.7 }
+    CartItem:
+      type: object
+      required: [productId]
+      properties:
+        productId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        quantity: { type: integer, minimum: 1, maximum: 5, default: 1 }
+    CartState:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              productId: { type: string }
+              quantity: { type: integer }
+              addedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    SaleRow:
+      type: object
+      description: One seller line item from a paid order.
+      properties:
+        orderNo: { type: string, example: PM-7K2Q9F }
+        productId: { type: string }
+        title: { type: string }
+        thumbnail: { type: string, format: uri }
+        purchasedAt: { type: string, format: date-time }
+        quantity: { type: integer, example: 1 }
+        gross: { type: number, example: 19 }
+        commission: { type: number, example: 1.9 }
+        net: { type: number, example: 17.1 }
+    Coupon:
+      type: object
+      properties:
+        _id: { type: string }
+        code: { type: string, example: SAVE10 }
+        type: { type: string, enum: [percent, fixed] }
+        value: { type: number, example: 10 }
+        expiresAt: { type: string, format: date-time }
+        usageLimit: { type: integer, example: 100 }
+        usedCount: { type: integer, example: 12 }
+        active: { type: boolean, example: true }
+    BuyerStats:
+      type: object
+      properties:
+        overview:
+          type: object
+          properties:
+            totalPurchases: { type: integer, example: 5 }
+            totalSpent: { type: number, example: 84.5 }
+            downloadableProducts: { type: integer, example: 5 }
+            totalReviews: { type: integer, example: 3 }
+        recentPurchases:
+          type: array
+          items:
+            type: object
+            properties:
+              orderNo: { type: string }
+              createdAt: { type: string, format: date-time }
+              total: { type: number }
+              paymentStatus: { type: string }
+              orderStatus: { type: string }
+              itemCount: { type: integer }
+        recentDownloads:
+          type: array
+          items:
+            type: object
+            properties:
+              productId: { type: string }
+              title: { type: string }
+              thumbnail: { type: string, format: uri }
+              lastAt: { type: string, format: date-time, nullable: true }
+    SellerStats:
+      type: object
+      properties:
+        overview:
+          type: object
+          properties:
+            totalProducts: { type: integer, example: 12 }
+            approved: { type: integer, example: 8 }
+            pending: { type: integer, example: 3 }
+            rejected: { type: integer, example: 1 }
+            totalSales: { type: integer, example: 47 }
+            grossEarnings: { type: number, example: 893 }
+            commission: { type: number, example: 89.3 }
+            netEarnings: { type: number, example: 803.7 }
+            averageRating: { type: number, example: 4.7 }
+        monthlySales:
+          type: array
+          items:
+            type: object
+            properties:
+              month: { type: string, example: '2026-11' }
+              units: { type: integer }
+              gross: { type: number }
+              net: { type: number }
+        bestSellers:
+          type: array
+          items:
+            type: object
+            properties:
+              productId: { type: string }
+              title: { type: string }
+              thumbnail: { type: string, format: uri }
+              totalSales: { type: integer }
+    AdminStats:
+      type: object
+      properties:
+        totals:
+          type: object
+          properties:
+            users: { type: integer, example: 120 }
+            sellers: { type: integer, example: 30 }
+            buyers: { type: integer, example: 89 }
+            admins: { type: integer, example: 1 }
+            products: { type: integer, example: 210 }
+            pendingApprovals: { type: integer, example: 7 }
+            orders: { type: integer, example: 340 }
+            verifiedRevenue: { type: number, example: 4210.5 }
+        monthlySales:
+          type: array
+          items:
+            type: object
+            properties:
+              month: { type: string, example: '2026-11' }
+              orders: { type: integer }
+              revenue: { type: number }
+        monthlyRegistrations:
+          type: array
+          items:
+            type: object
+            properties:
+              month: { type: string, example: '2026-11' }
+              count: { type: integer }
+        categoryDistribution:
+          type: array
+          items:
+            type: object
+            properties:
+              category: { type: string, example: ui-kits }
+              count: { type: integer, example: 45 }
