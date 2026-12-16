@@ -55,7 +55,6 @@ tags:
   - name: Sellers
   - name: Orders
   - name: Payments
-  - name: Downloads
   - name: Reviews
   - name: Seller Dashboard
   - name: Admin
@@ -323,7 +322,7 @@ paths:
     get:
       tags: [Users, Orders]
       summary: Buyer dashboard overview
-      description: Total purchases, total spent, downloadable count, reviews, recents — aggregated from the caller's own orders/reviews only.
+      description: Total purchases, total spent, distinct products purchased, reviews, recents — aggregated from the caller's own orders/reviews only.
       x-access: buyer
       security: [{ bearerAuth: [] }]
       responses:
@@ -627,9 +626,6 @@ paths:
         - name: minRating
           in: query
           schema: { type: integer, minimum: 1, maximum: 5, example: 4 }
-        - name: fileType
-          in: query
-          schema: { type: string, enum: [zip, pdf, psd, ai, fig, sketch, svg, epub, pptx, docx, mp4, other] }
         - name: software
           in: query
           schema: { type: string, example: Figma }
@@ -1111,47 +1107,6 @@ paths:
                   received: { type: boolean, example: false }
                   error: { type: string, example: Invalid webhook signature }
 
-  /api/downloads/{productId}:
-    get:
-      tags: [Downloads]
-      summary: Purchase-gated download URL
-      description: |
-        Requires an active buyer who owns a **paid** order (`status=paid`,
-        `payment.status=paid`) containing the product. Returns a presigned URL with a
-        TTL ≤ 5 minutes plus `fileName`/`fileSize`; increments
-        `items[].downloads.{count,lastAt}`. `file.key` and permanent URLs are never
-        returned.
-      x-access: buyer
-      security: [{ bearerAuth: [] }]
-      parameters:
-        - name: productId
-          in: path
-          required: true
-          schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
-      responses:
-        '200':
-          description: Short-lived download URL
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success: { type: boolean, example: true }
-                  message: { type: string, example: Download ready }
-                  data:
-                    type: object
-                    properties:
-                      url: { type: string, format: uri, description: Presigned URL, TTL ≤ 300 s. }
-                      expiresAt: { type: string, format: date-time }
-                      fileName: { type: string, example: nebula-ui-kit.zip }
-                      fileSize: { type: string, example: 24.5 MB }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403':
-          $ref: '#/components/responses/Forbidden'
-          description: Not purchased, order not paid, or account blocked
-        '404': { $ref: '#/components/responses/NotFound' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-
   /api/reviews/me:
     get:
       tags: [Reviews]
@@ -1298,53 +1253,6 @@ paths:
           description: Not the author
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /api/seller/products/upload-url:
-    post:
-      tags: [Seller Dashboard]
-      summary: Presigned direct upload for the private product file
-      description: |
-        The client uploads **directly to private storage** (R2/S3) with the returned URL —
-        large files never pass through Vercel's request-body limit. Conditions:
-        content-length range (≤ 500 MB) and content-type. The bucket stays private; the
-        server later HEAD-verifies the object before accepting it on product create/update.
-      x-access: seller
-      security: [{ bearerAuth: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [fileName, mimeType, sizeBytes]
-              properties:
-                fileName: { type: string, minLength: 1, maxLength: 200, description: Basename only — path segments rejected., example: nebula-ui-kit.zip }
-                mimeType: { type: string, example: application/zip }
-                sizeBytes: { type: integer, minimum: 1, maximum: 524288000 }
-      responses:
-        '201':
-          description: Upload instructions
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success: { type: boolean, example: true }
-                  message: { type: string, example: Upload URL created }
-                  data:
-                    type: object
-                    properties:
-                      key: { type: string, example: 'products/675f0c/675f11/9f3a-….zip' }
-                      method: { type: string, enum: [PUT] }
-                      uploadUrl: { type: string, format: uri }
-                      expiresAt: { type: string, format: date-time }
-                      headers:
-                        type: object
-                        additionalProperties: { type: string }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '429': { $ref: '#/components/responses/RateLimited' }
-
   /api/seller/products:
     get:
       tags: [Seller Dashboard]
@@ -1390,8 +1298,9 @@ paths:
       summary: Create product (saved as pending)
       description: |
         Sellers can never approve their own products — status is forced to `pending`.
-        The server HEAD-verifies the object at `file.key` (exists, size, mime match),
-        computes `effectivePrice`, and denormalizes `sellerName`.
+        The thumbnail must be a valid `https` URL (cover image uploaded client-side to
+        ImgBB; no file upload in this version). The server computes `effectivePrice`
+        and denormalizes `sellerName`.
       x-access: seller
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1400,28 +1309,18 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, category, shortDescription, fullDescription, thumbnail, file, fileType, fileSize, regularPrice, tags]
+              required: [name, category, shortDescription, fullDescription, thumbnail, regularPrice, tags]
               properties:
                 name: { type: string, minLength: 3, maxLength: 120 }
                 category: { type: string, enum: [website-templates, ui-kits, source-code, graphics, illustrations, e-books, presentations, icons, fonts, photos, other] }
                 software: { type: string, nullable: true, example: Figma }
                 shortDescription: { type: string, minLength: 10, maxLength: 300 }
                 fullDescription: { type: string, minLength: 20, maxLength: 5000 }
-                thumbnail: { type: string, format: uri }
+                thumbnail: { type: string, format: uri, description: Cover image URL uploaded client-side to ImgBB (https required). }
                 previewImages:
                   type: array
                   maxItems: 8
                   items: { type: string, format: uri }
-                file:
-                  type: object
-                  required: [key, mimeType, sizeBytes, originalName]
-                  properties:
-                    key: { type: string, description: Server-issued storage key from upload-url. }
-                    mimeType: { type: string }
-                    sizeBytes: { type: integer }
-                    originalName: { type: string }
-                fileType: { type: string, enum: [zip, pdf, psd, ai, fig, sketch, svg, epub, pptx, docx, mp4, other] }
-                fileSize: { type: string, example: 24.5 MB }
                 regularPrice: { type: number, minimum: 0, maximum: 9999, example: 29 }
                 discountPrice: { type: number, minimum: 0, exclusiveMaximum: true, nullable: true, example: 19 }
                 tags:
@@ -1445,7 +1344,7 @@ paths:
                       product: { $ref: '#/components/schemas/Product' }
         '400':
           $ref: '#/components/responses/BadRequest'
-          description: Validation failed, or uploaded object missing/mismatched
+          description: Validation failed or thumbnail URL invalid
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -1460,7 +1359,7 @@ paths:
         - $ref: '#/components/parameters/IdPath'
       responses:
         '200':
-          description: Owner projection (status, rejectionReason, file metadata without key)
+          description: Owner projection (status, rejectionReason, sales, rating)
           content:
             application/json:
               schema:
@@ -1482,8 +1381,8 @@ paths:
       summary: Update own product (important edits re-enter pending)
       description: |
         Allowlisted fields only. Important fields (`name`, `category`, `regularPrice`,
-        `discountPrice`, `shortDescription`, `fullDescription`, `tags`, `fileType`,
-        `file`, `software`) reset `status → pending` and clear `rejectionReason`
+        `discountPrice`, `shortDescription`, `fullDescription`, `tags`, `software`)
+        reset `status → pending` and clear `rejectionReason`
         (re-approval required). Thumbnail/preview edits keep the current status.
       x-access: seller
       security: [{ bearerAuth: [] }]
@@ -1495,7 +1394,7 @@ paths:
           application/json:
             schema:
               type: object
-              description: Any subset of the create-product body (file re-attach allowed via the upload-url flow).
+              description: Any subset of the create-product body (allowlisted fields only).
               additionalProperties: true
       responses:
         '200':
@@ -2830,8 +2729,6 @@ components:
         regularPrice: { type: number, example: 29 }
         discountPrice: { type: number, nullable: true, example: 19 }
         effectivePrice: { type: number, example: 19 }
-        fileType: { type: string, example: zip }
-        fileSize: { type: string, example: 24.5 MB }
         tags:
           type: array
           items: { type: string }
@@ -2847,7 +2744,7 @@ components:
       type: object
       description: |
         Full product. Owner/admin audiences additionally receive `rejectionReason`,
-        `reviewedAt`, `file` metadata (never `file.key`) and `versions[]`.
+        `reviewedAt` and `versions[]` (v2 adds `file` metadata, never `file.key`).
         Public callers only ever see `status: "approved"` products.
       properties:
         _id: { type: string }
@@ -2865,8 +2762,6 @@ components:
         regularPrice: { type: number }
         discountPrice: { type: number, nullable: true }
         effectivePrice: { type: number }
-        fileType: { type: string }
-        fileSize: { type: string }
         tags:
           type: array
           items: { type: string }
@@ -2874,13 +2769,6 @@ components:
         rejectionReason: { type: string, nullable: true }
         reviewedAt: { type: string, format: date-time, nullable: true }
         reviewedBy: { type: string, nullable: true }
-        file:
-          type: object
-          description: Private-file metadata. The storage `key` is never returned.
-          properties:
-            mimeType: { type: string }
-            sizeBytes: { type: integer }
-            originalName: { type: string }
         versions:
           type: array
           description: Meaningful-update notes (optional feature).
@@ -2905,7 +2793,6 @@ components:
         title: { type: string }
         thumbnail: { type: string, format: uri }
         category: { type: string }
-        fileType: { type: string }
         sellerId: { type: string }
         sellerName: { type: string }
         unitPrice: { type: number, description: regularPrice at purchase time. }
@@ -2913,11 +2800,6 @@ components:
         quantity: { type: integer, example: 1 }
         commissionAmount: { type: number, description: 10% platform commission snapshot. }
         netAmount: { type: number, description: 90% seller net snapshot. }
-        downloads:
-          type: object
-          properties:
-            count: { type: integer, example: 2 }
-            lastAt: { type: string, format: date-time, nullable: true }
     Payment:
       type: object
       description: 'Embedded payment record. Only the Stripe webhook/server verification writes `status: paid`.'
@@ -3071,7 +2953,7 @@ components:
           properties:
             totalPurchases: { type: integer, example: 5 }
             totalSpent: { type: number, example: 84.5 }
-            downloadableProducts: { type: integer, example: 5 }
+            purchasedProducts: { type: integer, example: 5 }
             totalReviews: { type: integer, example: 3 }
         recentPurchases:
           type: array
@@ -3084,15 +2966,6 @@ components:
               paymentStatus: { type: string }
               orderStatus: { type: string }
               itemCount: { type: integer }
-        recentDownloads:
-          type: array
-          items:
-            type: object
-            properties:
-              productId: { type: string }
-              title: { type: string }
-              thumbnail: { type: string, format: uri }
-              lastAt: { type: string, format: date-time, nullable: true }
     SellerStats:
       type: object
       properties:

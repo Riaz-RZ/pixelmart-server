@@ -37,7 +37,7 @@ deliberately **not** a collection:
 | Seller verification (Optional 4) | `user.sellerVerification` (embedded) | 1:1 with the seller; embedded keeps the count at six. |
 | Product update notifications (Optional 5) | `products.versions[]` + purchase date on `orders.items[]` | Buyer sees version notes newer than their purchase date; no notification collection needed. |
 | **Payment / transaction records** | `orders.payment` (embedded subdocument) | Every payment belongs to exactly one order (1:1). Admin "Payment Management" reads (Transaction ID, Order ID, Buyer, Gateway, Amount, Status, Validation Date) straight from `orders` via projection/aggregation. A separate `payments` collection would be the 7th collection. |
-| Download entitlement + download log | `orders.items[].downloads` | Entitlement = "buyer has a paid order containing this product". The log (`count`, `lastAt`) rides on the same item. |
+| Download entitlement + download log *(v2)* | `orders.items[].downloads` | Entitlement = "buyer has a paid order containing this product". The log (`count`, `lastAt`) rides on the same item. **Not written in this version** — no downloads until file storage lands (plan §7.6). |
 | Commission (10% platform / 90% seller) | `orders.items[]` snapshot fields | Money split frozen at purchase time so later rate changes never rewrite history. |
 | Better Auth email verification / password reset | **Not implemented** | The assignment explicitly forbids email verification and forgot-password ("Don't implement email verification or the forget password method"). This is precisely why Better Auth's `verification` collection is **never created** — without it the database lands on exactly six collections. |
 | Platform stats (revenue, charts) | Aggregations over `orders`, `products`, `user`, `reviews` | Challenge 3 requires aggregation pipelines, not pre-computed stat documents. |
@@ -220,11 +220,8 @@ counters). Digital goods catalogue with moderation workflow.
 | `software` | string | no | Optional: tool the asset is made for (Figma, Photoshop, React…). Search target for the hero search ("software"). |
 | `shortDescription` | string | yes | Search target. |
 | `fullDescription` | string (HTML/markdown) | yes | Detail page body. |
-| `thumbnail` | string (URL) | yes | Public image URL (imgbb / direct link — public assets are fine). |
-| `previewImages` | string[] | no | Public preview gallery. |
-| `file` | subdocument | yes | **Private** digital file (see 6.2). |
-| `fileType` | string enum | yes | Display + filter: `ZIP, PDF, PSD, AI, FIG, SKETCH, SVG, EPUB, PPTX, DOCX, MP4, OTHER`. |
-| `fileSize` | string | yes | Human-readable size for display ("24.5 MB"); authoritative size lives in `file.sizeBytes`. |
+| `thumbnail` | string (URL) | yes | **Cover image** — uploaded by the browser directly to ImgBB; only the returned `https` URL is stored. *(v2: adds the `file` subdocument, §6.2.)* |
+| `previewImages` | string[] | no | Public preview gallery (ImgBB URLs). |
 | `regularPrice` | number (USD) | yes | ≥ 0. |
 | `discountPrice` | number \| null | no | Optional; must be `< regularPrice` when present. |
 | `effectivePrice` | number | yes | **Denormalized** = `discountPrice ?? regularPrice`. Single field for price filtering/sorting (the UI shows regular + discount separately). |
@@ -237,7 +234,12 @@ counters). Digital goods catalogue with moderation workflow.
 | `versions` | array | no | Optional 5: `{ version, note, at }` meaningful-update notes; buyers compare against their purchase date. |
 | `createdAt` / `updatedAt` | Date | yes | "Recently Added" sort + submission date column. |
 
-### 6.2 Private file storage subdocument
+### 6.2 Private file storage subdocument — **v2 (not written in this version)**
+
+> No `file` subdocument exists yet: products store a client-uploaded ImgBB cover-image URL
+> in `thumbnail` instead. This section is the design for the future storage phase (plan
+> §7.6); `products.file` returns together with `upload-url`, HEAD verification and
+> downloads.
 
 | Field | Description |
 |---|---|
@@ -260,9 +262,9 @@ entitlement endpoint which mints a short-lived presigned URL (plan §7.6).
 
 - Sellers create directly in `pending`; **sellers can never approve** (approve/reject routes
   are admin-only middleware).
-- Editing an *important* field (name, category, price, file, descriptions, tags, file type)
+- Editing an *important* field (name, category, price, descriptions, tags, software)
   resets `status → pending` and clears `rejectionReason`; non-important edits (thumbnail swap,
-  preview images) keep the status.
+  preview images) keep the status. *(v2 adds `file`, `fileType`.)*
 - Public queries always include `status: "approved"`.
 
 ### 6.4 Example document (abridged)
@@ -279,15 +281,6 @@ entitlement endpoint which mints a short-lived presigned URL (plan §7.6).
   "fullDescription": "...",
   "thumbnail": "https://i.ibb.co/xxxx/thumb.png",
   "previewImages": ["https://i.ibb.co/xxxx/p1.png"],
-  "file": {
-    "storage": "r2",
-    "key": "products/675f0c/675f11/9f3a-....zip",
-    "mimeType": "application/zip",
-    "sizeBytes": 25697412,
-    "originalName": "nebula-ui-kit.zip"
-  },
-  "fileType": "ZIP",
-  "fileSize": "24.5 MB",
   "regularPrice": 29,
   "discountPrice": 19,
   "effectivePrice": 19,
@@ -347,7 +340,7 @@ items (a cart can mix sellers; each item carries its own `sellerId` for seller-s
 
 | Field | Description |
 |---|---|
-| `productId`, `title`, `thumbnail`, `category`, `fileType` | Snapshot for stable display even if the product changes later. |
+| `productId`, `title`, `thumbnail`, `category` | Snapshot for stable display even if the product changes later. |
 | `sellerId`, `sellerName` | Owner of this line (seller sales/earnings queries). |
 | `unitPrice` | `regularPrice` at purchase time. |
 | `unitPricePaid` | Effective price actually charged (`discountPrice ?? regularPrice`). |
@@ -355,7 +348,7 @@ items (a cart can mix sellers; each item carries its own `sellerId` for seller-s
 | `commissionRate` | Snapshot `0.10` (constant `PLATFORM_COMMISSION_RATE`). |
 | `commissionAmount` | `unitPricePaid × 0.10`. |
 | `netAmount` | `unitPricePaid × 0.90` — the seller's earning for this line. |
-| `downloads` | `{ count: number, lastAt: Date \| null }` — download log powering "recently accessed downloads". |
+| `downloads` *(v2)* | `{ count: number, lastAt: Date \| null }` — download log powering "recently accessed downloads". **Not written in this version** (no downloads until plan §7.6 lands). |
 
 #### `orders.payment` (embedded — the payment record)
 
@@ -387,7 +380,6 @@ items (a cart can mix sellers; each item carries its own `sellerId` for seller-s
       "title": "Nebula Dashboard UI Kit",
       "thumbnail": "https://i.ibb.co/xxxx/thumb.png",
       "category": "UI Kits",
-      "fileType": "ZIP",
       "sellerId": { "$oid": "675f0c..." },
       "sellerName": "Rafi Designs",
       "unitPrice": 29,
@@ -395,8 +387,7 @@ items (a cart can mix sellers; each item carries its own `sellerId` for seller-s
       "quantity": 1,
       "commissionRate": 0.1,
       "commissionAmount": 1.9,
-      "netAmount": 17.1,
-      "downloads": { "count": 2, "lastAt": { "$date": "2026-11-21T07:10:00Z" } }
+      "netAmount": 17.1
     }
   ],
   "subtotal": 19,
@@ -518,7 +509,7 @@ collections. Pipeline sketches (stage lists, not code):
 | **Admin category distribution** | `products` `$group {_id: "$category", count: {$sum: 1}}`. |
 | **Seller overview** | `products` `$match {sellerId}` `$group` by `status` + `avg rating` + `$sort totalSales` (best sellers); `orders` `$match {"items.sellerId": sellerId, payment.status:"paid"}` → `$unwind items` → `$match items.sellerId` → `$group` gross/commission/net + monthly series. |
 | **Seller sales table** | `orders` `$match {"items.sellerId": …, payment.status:"paid"}` → `$unwind $items` → `$match items.sellerId` → `$project` orderNo, item fields, `createdAt`, commission/net → `$sort createdAt desc` → skip/limit. |
-| **Buyer overview** | `orders` `$match {buyerId}` → `$group` purchases, spent, downloadable count (`$size` of distinct productIds), plus `reviews` `$match {buyerId}` count; recent purchases via sort/limit. |
+| **Buyer overview** | `orders` `$match {buyerId}` → `$group` purchases, spent, distinct-products-purchased count (`$size` of distinct productIds), plus `reviews` `$match {buyerId}` count; recent purchases via sort/limit. |
 | **Featured creators (home)** | `products` `$match {status:"approved"}` → `$group {_id: "$sellerId", productCount: {$sum:1}}` → `$sort productCount desc` → `$limit 6` → `$lookup user` (name, image) → `$project`. |
 | **Product detail aggregates** | Reviews list via index; rating from the denormalized `products.rating` (no pipeline needed on read). |
 | **Admin payments list** | `orders` `$match` (status/transaction filter) → `$project` payment subdocument + buyer fields → `$sort "payment.validatedAt" desc` → skip/limit. |
@@ -535,7 +526,7 @@ collections. Pipeline sketches (stage lists, not code):
 | `notifications` | Optional 5 → derived from `products.versions` vs purchase date. |
 | `payments` | 1:1 with orders → embedded `orders.payment`. |
 | `verification` | Email verification / forgot-password are forbidden by the assignment → Better Auth never creates it. |
-| `downloads` | Entitlement + log embedded in `orders.items[]`. |
+| `downloads` | Entitlement + log will be embedded in `orders.items[]` (v2 — plan §7.6); no download data exists in this version. |
 | `stats` / `metrics` | Computed live by aggregation (Challenge 3 forbids pre-aggregated dummy data). |
 
 ---

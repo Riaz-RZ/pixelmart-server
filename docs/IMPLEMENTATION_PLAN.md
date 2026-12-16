@@ -22,7 +22,7 @@
 | Product management + moderation (pending/approved/rejected/archived, rejection reason, re-approval on edit) | §7.1. |
 | Seller applications → automatic buyer→seller | §7.2. |
 | Orders, payments, Stripe **initiated and verified by Express** | §7.4–7.5. |
-| Private product files, storage key in MongoDB, secure downloads | §7.6. |
+| Cover images via ImgBB (browser upload → URL stored in MongoDB); private files + secure downloads deferred to **v2** | §7.1; §7.6 (v2 design). |
 | Reviews: verified purchasers only, one per purchase, no self-reviews, admin moderation with reason | §7.7. |
 | Server-side search/filter/sort/pagination + aggregation + indexes (Challenges 1–3) | §8, schema doc §9–12. |
 | JWT verification + `verifyToken/verifyAdmin/verifySeller/verifyBuyer` middleware (Challenge 4) | §6.3–6.4 (plus documented verification flow §6.2). |
@@ -46,7 +46,8 @@
 | Auth | **Better Auth** (in the Next.js app) + `jose@^6` here for JWT verification | Adapter: `@better-auth/mongo-adapter`. Plugins: `admin()` + `jwt()`. |
 | Payments | **Stripe** (`stripe@^23`) Checkout Sessions + webhook | Raw-body signature verification. |
 | AI | Provider-agnostic REST call via built-in `fetch` (Gemini/OpenAI-compatible) | No SDK needed; key in env. |
-| File storage | **Cloudflare R2** (S3-compatible, presigned URLs); AWS S3 as drop-in alternative | Private bucket, server-minted keys (§7.6). |
+| Cover images | **ImgBB** — the browser uploads directly with the client-held key and gets a public URL back | Server only validates the returned `https` URL; it never proxies files (§7.1). |
+| File storage *(v2)* | **Cloudflare R2** via `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` (user-approved; install only with explicit approval) | Private bucket, presigned PUT/GET + HEAD verify (§7.6). |
 | CORS / config / limits | `cors@^2.8`, `dotenv@^18`, `express-rate-limit` | Single allowed origin from `CLIENT_URL`. |
 | Validation | Small hand-rolled helpers in `utils/validate.js` + `utils/sanitize.js` | Keeps it beginner-friendly (no schema framework); all inputs type-checked, regex-escaped. |
 
@@ -59,7 +60,7 @@
 - `req.query` is a read-only getter — parse it into a plain object before mutating.
 - The Stripe webhook route must be mounted with `express.raw({ type: 'application/json' })'
   **before** `express.json()` (signature needs the exact bytes).
-- `express.json({ limit: '1mb' })` — real file uploads never pass through it (§7.6).
+- `express.json({ limit: '1mb' })` — JSON only; cover images go browser → ImgBB directly and never through this API (v2 file uploads will use presigned URLs, §7.6).
 
 ---
 
@@ -84,7 +85,7 @@ pixelmart-server/
     ├── config/
     │   ├── env.js            # validates required env vars at boot (fail fast, no secrets logged)
     │   ├── db.js             # connectToMongoDB, getDb, collection refs, index creation, 6-collection guard
-    │   └── constants.js      # ROLES, CATEGORIES, FILE_TYPES, PLATFORM_COMMISSION_RATE, sort whitelist, limits
+    │   └── constants.js      # ROLES, CATEGORIES, PLATFORM_COMMISSION_RATE, sort whitelist, limits (FILE_TYPES: v2)
     ├── middleware/
     │   ├── verifyToken.js    # Bearer JWT → JWKS verify → load user → req.user
     │   ├── requireRole.js    # requireRole('admin') / ('seller') / ('buyer')  [verifyAdmin/Seller/Buyer wrappers]
@@ -98,15 +99,15 @@ pixelmart-server/
     │   ├── users.js          # /me, profile, wishlist, buyer stats
     │   ├── orders.js         # checkout, my orders
     │   ├── payments.js       # status poll + webhook (raw)
-    │   ├── downloads.js
+    │   ├── downloads.js        # (v2) purchase-gated download URLs
     │   ├── sellerApplications.js
-    │   ├── seller.js         # seller products/sales/earnings/reviews/profile/upload-url
+    │   ├── seller.js         # seller products/sales/earnings/reviews/profile
     │   ├── admin.js          # users/applications/products/orders/payments/reviews/stats
     │   └── ai.js             # recommendations
     ├── controllers/          # thin: parse+validate req → call one service → ApiResponse
     ├── services/             # business logic + all MongoDB queries/aggregations
     │   ├── productService.js     ├── applicationService.js   ├── orderService.js
-    │   ├── paymentService.js     ├── downloadService.js      ├── storageService.js
+    │   ├── paymentService.js     ├── downloadService.js (v2)  ├── storageService.js (v2)
     │   ├── reviewService.js      ├── userService.js          ├── statsService.js
     │   └── aiService.js
     └── utils/
@@ -161,10 +162,11 @@ any API call:  Authorization: Bearer <JWT> ─┤
 | `STRIPE_WEBHOOK_SECRET` | webhook | Signature verification for raw body. |
 | `AI_API_KEY` | aiService | AI provider key — **backend only, never returned**. |
 | `AI_MODEL`, `AI_BASE_URL` | aiService | e.g. `gemini-2.0-flash` + endpoint; overridable. |
-| `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET`, `STORAGE_PUBLIC_ENDPOINT` | storageService | R2/S3 private bucket (secret). |
+| `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET`, `STORAGE_PUBLIC_ENDPOINT` *(v2)* | storageService *(v2)* | R2/S3 private bucket (secret) — **not required in this version**; needed only when the storage phase lands (§7.6). |
 | `ADMIN_EMAIL` | scripts/promote-admin.js | One-time admin promotion target. |
 
-Client-side secrets (`NEXT_PUBLIC_*`, imgbb key for uploads) live in the client repo only.
+Client-side secrets (`NEXT_PUBLIC_*`, the ImgBB key used for cover-image uploads) live in
+the client repo only — the server never holds an image-hosting key.
 
 ---
 
@@ -231,8 +233,8 @@ ownership (resource-level)  → inside service: if (!doc.sellerId.equals(req.use
 - **Seller role** is only ever written by the application-approval service (admin action).
 - **Admin role** is only ever written by `PATCH /api/admin/users/:id/role` (admin-only).
 - **Block**: `PATCH /api/admin/users/:id/status` flips `user.status`; because §6.2 step 5
-  re-reads it per request, a blocked user immediately loses checkout, uploads, downloads,
-  and every dashboard route.
+  re-reads it per request, a blocked user immediately loses checkout and every dashboard
+  route on their very next request.
 - **Last-admin guard**: before any role change/block/demote of a user whose current role is
   `admin`, count `user { role:'admin', status:'active' }`; if the target is the last one →
   409 with a clear message.
@@ -247,10 +249,11 @@ ownership (resource-level)  → inside service: if (!doc.sellerId.equals(req.use
 ### 7.1 Products & moderation
 
 - **Create (seller):** validate required fields (name, category ∈ constants, short/full
-  description, thumbnail, file key, regularPrice ≥ 0, optional discountPrice < regularPrice,
-  tags ≥ 1, fileType ∈ constants, fileSize), compute `effectivePrice`, denormalize
-  `sellerName`, save with `status: "pending"`, verify the uploaded object exists via HEAD
-  (size/mime match) before accepting the key.
+  description, thumbnail = cover-image URL, regularPrice ≥ 0, optional discountPrice <
+  regularPrice, optional tags / software / previewImages), compute `effectivePrice`,
+  denormalize `sellerName`, save with `status: "pending"`. **No file upload in this
+  version:** the browser uploads the cover image to ImgBB and the API only validates the
+  returned `https` URL (v2 adds `file.key` + HEAD verification, §7.6).
 - **Update (seller, owner only):** allowlist of fields; if an *important* field changed →
   `status` resets to `pending`, `rejectionReason` cleared (assignment rule).
 - **Delete/archive (seller, owner only):** archive if `totalSales > 0` (history preserved);
@@ -260,6 +263,8 @@ ownership (resource-level)  → inside service: if (!doc.sellerId.equals(req.use
   simply never exist outside `requireRole('admin')`.
 - **Public reads** always filter `status: "approved"`; a non-approved id requested publicly →
   404 (no status leak).
+- **Not in this version (v2):** digital file upload (`POST …/upload-url`, `products.file`,
+  HEAD verification) and purchase-gated downloads — the design stays in §7.6.
 
 ### 7.2 Seller applications
 
@@ -275,8 +280,7 @@ ownership (resource-level)  → inside service: if (!doc.sellerId.equals(req.use
 ### 7.3 Buyer dashboard data
 
 - Overview: aggregation over the buyer's `orders` (total purchases, total spent, distinct
-  downloadable products, recent purchases) + `reviews` count + recent downloads
-  (`items.downloads.lastAt`).
+  products purchased, recent purchases) + `reviews` count.
 - My Purchases: paginated `orders { buyerId }` with Order ID, date, items, total, payment
   status, order status; detail endpoint is ownership-checked.
 
@@ -324,21 +328,27 @@ checkout created ──► Stripe Checkout ──► webhook POST /api/webhooks/
   session cleanup; orders older than X can be marked `cancelled` by a lightweight sweep
   (optional).
 
-### 7.6 Secure digital file storage & downloads
+### 7.6 Secure digital file storage & downloads — **v2 (deferred, design only)**
 
-**Upload (seller creates product file):**
+> **Not implemented in this version.** Products carry a client-uploaded ImgBB cover-image
+> URL instead of a file (§7.1): there is no `upload-url` endpoint, no `products.file` and
+> no download endpoint until this phase is built. The user has pre-approved the future
+> packages — `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` — which may be
+> installed only after explicit approval (AGENTS.md).
+
+**Upload (seller creates product file) — planned flow:**
 
 1. `POST /api/seller/products/upload-url` → server validates declared `mimeType`/`size`
    against `FILE_TYPES` and `MAX_FILE_SIZE`, generates the key
    `products/<sellerId>/<productId>/<uuid>.<ext>` and returns a **presigned PUT**
-   (content-length-range + content-type conditions). The bucket stays private; the client
-   uploads **directly to R2/S3** — critical because Vercel request bodies are capped (~4.5 MB)
-   and large assets would break a proxied upload.
+   (content-length-range + content-type conditions) minted with the AWS SDK v3 presigner.
+   The bucket stays private; the client uploads **directly to R2/S3** — critical because
+   Vercel request bodies are capped (~4.5 MB) and large assets would break a proxied upload.
 2. On product create/update the service **HEAD-verifies** the object (exists, size, mime)
    before persisting `file.key` into MongoDB — the "storage key or identifier" the
    assignment requires. A missing/mismatched object → 400.
 
-**Download (buyer):**
+**Download (buyer) — planned flow:**
 
 1. `GET /api/downloads/:productId` → `verifyToken` → active user.
 2. Entitlement query: `orders { buyerId, status:"paid", "payment.status":"paid",
@@ -423,7 +433,6 @@ Every number is a live aggregation (pipelines specified in the schema doc §10):
 | `category` | enum string | — | Validated against `constants.CATEGORIES`. |
 | `minPrice`, `maxPrice` | number ≥ 0 | — | Applied to `effectivePrice`. |
 | `minRating` | number 1–5 | — | Applied to `rating.avg`. |
-| `fileType` | enum string | — | From `constants.FILE_TYPES`. |
 | `software` | string | — | Exact match on `software`. |
 | `sort` | enum | `newest` | Whitelist: `price_asc \| price_desc \| newest \| best_selling \| rating` — **never** pass raw client input to Mongo. |
 | `page`, `limit` | int | `1`, `12` (max 50) | `limit` clamped server-side. |
@@ -502,7 +511,7 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 
 | Method | Path | Access | Notes |
 |---|---|---|---|
-| GET | `/api/users/me/stats` | Buyer | Purchases, spent, downloadable count, reviews, recents. |
+| GET | `/api/users/me/stats` | Buyer | Purchases, spent, products-purchased count, reviews, recents. |
 | GET | `/api/orders` | Buyer | Own orders, paginated. |
 | GET | `/api/orders/:id` | Buyer + owner | 403 if `order.buyerId ≠ req.user.id`. |
 | POST | `/api/orders/checkout` | Buyer | Server-priced; returns Stripe URL. |
@@ -510,7 +519,6 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 | POST | `/api/reviews` | Buyer | Eligibility rules §7.7. |
 | PATCH | `/api/reviews/:id` | Buyer + owner | |
 | DELETE | `/api/reviews/:id` | Buyer + owner | |
-| GET | `/api/downloads/:productId` | Buyer + purchased | Presigned URL ≤5 min (§7.6). |
 | POST | `/api/seller-applications` | Buyer | 409 if pending exists. |
 | GET | `/api/seller-applications/me` | Buyer | Status: pending/approved/rejected. |
 | GET/POST/DELETE | `/api/users/me/wishlist[/:productId]` | Buyer | Optional 1, `$addToSet` dedupe. |
@@ -519,7 +527,6 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 
 | Method | Path | Access | Notes |
 |---|---|---|---|
-| POST | `/api/seller/products/upload-url` | Seller | Presigned PUT (§7.6). |
 | GET | `/api/seller/products` | Seller | **Own only**, all statuses, paginated. |
 | GET | `/api/seller/products/:id` | Seller + owner | Includes `rejectionReason`. |
 | POST | `/api/seller/products` | Seller | Saved as `pending`. |
@@ -568,8 +575,10 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 - Prices: server-side recomputation at checkout; Stripe amount verified against
   `order.total` before `paid`.
 - Webhooks: raw body + `stripe-signature` verification; idempotency via unique index.
-- Files: private bucket, server-generated keys, HEAD verification, presigned URLs ≤5 min,
-  entitlement re-checked per download, keys never returned.
+- Cover images: validated `https` URLs only — the browser uploads directly to ImgBB and the
+  server never proxies or stores files. The file-storage rules (private bucket,
+  server-generated keys, HEAD verification, presigned URLs ≤5 min, entitlement re-check,
+  keys never returned) apply from **v2** on (§7.6).
 - Query safety: type coercion of every query param, escaped regex, whitelisted sort field,
   clamped pagination, no `$where`/user-supplied operators.
 - Rate limits on AI + checkout; `express.json({ limit: '1mb' })`; CORS locked to
@@ -607,7 +616,7 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 |---|---|
 | Cold starts | Keep boot light: validate env, lazy-init Stripe/storage clients (mentorlagbe pattern), cache the Mongo connection promise at module scope so warm invocations reuse it. |
 | Connection churn | `connectToMongoDB()` guards with a module-level promise (already the cohort pattern); never open a client per request. |
-| Body size (~4.5 MB) | File uploads go direct-to-R2/S3 via presigned URLs (§7.6); JSON stays small. |
+| Body size (~4.5 MB) | Cover images never pass through the API (browser → ImgBB); v2 file uploads go direct-to-R2/S3 via presigned URLs (§7.6); JSON stays small. |
 | Timeouts | Webhook + status poll are fast point reads; AI call capped at 10 s with fallback (stay inside the function time limit). |
 | Raw webhook body | `express.raw` route registered **before** `express.json` in `app.js` (works the same on Vercel). |
 
@@ -625,8 +634,8 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 5. Point the Next.js client at the API: `BETTER_AUTH_URL`/API base URLs in the client env;
    set `CLIENT_URL` here to the exact frontend origin so CORS is exact-match.
 6. Verify from a fresh browser: no CORS errors, no 404/500 on any route, reload on a
-   private route keeps the session (JWT refetch logic), checkout → webhook → download works
-   end-to-end on production.
+   private route keeps the session (JWT refetch logic), checkout → webhook → order marked
+   paid works end-to-end on production.
 7. README: name, purpose, live URL, key features, npm packages (submission requirement).
 
 ---
@@ -644,8 +653,8 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 | R5 | Stripe webhook not received in production (wrong URL/secret, retries) | Paid orders stuck `pending` | Read-only status poller for UX + verify secret per environment + Stripe CLI locally + alert on 4xx from webhook; optional manual reconcile (server-side `sessions.retrieve`) as an admin-only repair path. |
 | R6 | Duplicate/out-of-order webhook deliveries | Double sales counts | Unique `payment.sessionId` index + conditional atomic update + `$inc` only inside the paid transition. |
 | R7 | Client tampering with prices/total | Revenue loss | Server recomputes every amount at checkout; Stripe amount verified against `order.total`. |
-| R8 | Vercel body/timeout limits break uploads or AI | Feature fails in prod | Direct-to-storage uploads; 10 s AI timeout with fallback payload. |
-| R9 | Private file leakage (public URL, long-lived link) | Piracy | Private bucket, generated keys, HEAD verification, ≤5 min presigned GET, entitlement re-check, no key in responses. |
+| R8 | Vercel body/timeout limits break uploads or AI | Feature fails in prod | Cover images bypass the API (browser → ImgBB); v2 files go direct-to-storage via presigned URLs; 10 s AI timeout with fallback payload. |
+| R9 | Private file leakage (public URL, long-lived link) | Piracy | **v2 (§7.6):** private bucket, generated keys, HEAD verification, ≤5 min presigned GET, entitlement re-check, no key in responses. No file storage exists in this version. |
 | R10 | Rating/totalSales denormalization drift | Wrong cards/charts | Single writer per counter (review service / webhook), recompute-on-write, startup + periodic consistency spot-check (optional script). |
 | R11 | Regex search too slow at scale | Slow Explore page | Status-leading indexes + `explain()` verification; documented text-index upgrade path (§8.2). |
 | R12 | Privilege escalation via registration/profile payloads | Rule violated → likely 0 mark | Server-forced `role/status` on create (Better Auth hook), allowlisted updates, role endpoints admin-only (§6.5). |
@@ -663,18 +672,21 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 | MongoDB Atlas cluster + `DB_URI` | everything | Phase 1 |
 | Next.js client with Better Auth (`admin()+jwt()`, MongoDB adapter) issuing JWTs + JWKS | all protected routes | Phase 2 |
 | Stripe account (test keys + webhook secret) | orders/payments | Phase 6 |
-| Cloudflare R2 (or S3) bucket + keys, private | product files | Phase 7 |
+| Cloudflare R2 (or S3) bucket + keys, private | product files | **v2** (deferred — not needed for this version) |
 | AI provider key (Gemini/OpenAI-compatible) | recommendations | Phase 10 |
 | Vercel project(s), frontend live URL | CORS + deployment | Phase 12 |
 | Google OAuth credentials (optional) | Google login | optional |
 
 **npm dependencies (server):** `express@^5`, `cors`, `dotenv`, `mongodb@^7`, `stripe@^23`,
 `jose@^6`, `express-rate-limit`. Dev tooling optional (ESLint). **No** Better Auth package is
-required server-side (verification is JWKS/secret-based via `jose`).
+required server-side (verification is JWKS/secret-based via `jose`). For the **v2** storage
+phase the user has pre-approved `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` —
+installed only after explicit approval (AGENTS.md: never add a dependency unasked).
 
-**Contracts the backend expects from the client:** Bearer JWT via `/token`, presigned-upload
-flow, redirect URLs for checkout success/cancel, `Authorization` header on every protected
-call, and rendering of the standard `{ success, message, data }` envelope.
+**Contracts the backend expects from the client:** Bearer JWT via `/token`, cover images
+uploaded client-side to ImgBB with the resulting URL sent in product payloads, redirect
+URLs for checkout success/cancel, `Authorization` header on every protected call, and
+rendering of the standard `{ success, message, data }` envelope.
 
 ---
 
@@ -689,10 +701,10 @@ Each phase ends green (server boots, endpoints smoke-tested) and maps to descrip
 | **1. Core app** | `config/env.js`, `config/db.js` (connect, collections, indexes, 6-collection guard), `app.js`, `server.js`, `index.js`, health/404/error/CORS, `ensureDatabase`, `ApiResponse/ApiError` | `GET /api/health` OK; unknown route → 404; DB logs connected + collection names | `feat: bootstrap Express 5 ESM app with MongoDB connection, health check and error handling` |
 | **2. Auth core** | `verifyToken` (JWKS/EdDSA + DB freshness), `requireRole` + `verifyAdmin/Seller/Buyer`, `GET/PATCH /api/users/me`, `promote-admin` script | Real Better Auth token accepted; bad/expired → 401; wrong role → 403; blocked user → 403; profile allowlist proven | `feat: add Better Auth JWT verification and role-based middleware` + `feat: add user profile endpoints with safe field allowlist` |
 | **3. Seller applications** | application submit/status, admin approve/reject, atomic role flip, last-admin guard groundwork | buyer → pending → admin approve → role seller → seller routes now pass | `feat: implement seller application flow with automatic role promotion` |
-| **4. Products & moderation** | constants (categories/file types), seller CRUD (+ upload-url + HEAD verify), admin approve/reject/archive/delete, public detail | new product is `pending`; seller cannot approve; reject reason visible to seller; edit resets status | `feat: add product management with admin moderation workflow` |
+| **4. Products & moderation** | constants (categories, statuses, sorts), seller CRUD (name, descriptions, category, price, tags, ImgBB cover URL — **no file upload**), admin approve/reject/archive/restore/delete, public detail | new product is `pending`; seller cannot approve; reject reason visible to seller; edit resets status; non-https thumbnail → 400 | `feat: add product management with admin moderation workflow` |
 | **5. Query engine** | `queryBuilder`, `pagination`, Explore endpoint suite (featured/trending/recent/by-ids), all schema indexes, `explain()` pass | search+filter+sort+pagination combined returns correct `total/page/totalPages`; IXSCAN verified | `feat: implement server-side search, filtering, sorting and pagination with indexes` |
 | **6. Orders & Stripe** | checkout (server pricing), Stripe session, raw webhook (verify + idempotency), status poller, buyer orders endpoints | test-mode checkout → webhook marks paid → `totalSales` bumped; duplicate webhook is a no-op; client prices ignored | `feat: add order checkout with Stripe webhook payment verification` |
-| **7. Storage & downloads** | `storageService` (presigned PUT/GET), upload-url endpoint, entitlement endpoint, download log | purchased buyer gets ≤5 min URL; non-purchaser 403; bucket stays private | `feat: add private file storage and secure purchase-gated downloads` |
+| **7. Storage & downloads** *(v2 — deferred)* | `storageService` (presigned PUT/GET via the pre-approved AWS SDK v3 packages), upload-url endpoint, entitlement endpoint, download log | purchased buyer gets ≤5 min URL; non-purchaser 403; bucket stays private | `feat: add private file storage and secure purchase-gated downloads` |
 | **8. Reviews** | create/update/delete with eligibility, partial unique index, rating recompute, admin remove+reason, featured reviews | one review per purchase; seller self-review blocked; admin removal keeps reason | `feat: implement verified-purchase reviews with moderation` |
 | **9. Dashboards & aggregations** | `statsService` for admin/seller/buyer, seller sales/earnings, admin users/orders/payments/reviews management endpoints | all chart numbers come from aggregations; commission math 10/90; blocked user loses access instantly | `feat: add role dashboard statistics via MongoDB aggregation pipelines` + `feat: add admin management endpoints for users, orders and payments` |
 | **10. AI** | `aiService` + endpoint + rate limit + fallback | loading → recommendations on success; graceful message + fallback on provider failure; key never exposed | `feat: integrate AI product recommendations through the backend` |
@@ -701,9 +713,9 @@ Each phase ends green (server boots, endpoints smoke-tested) and maps to descrip
 
 Ordering rationale: auth before everything protected (all later phases ride the middleware);
 products before orders (checkout references them); orders before downloads (entitlements come
-from paid orders); reviews after orders (eligibility needs purchase history); aggregations
-after all data writers exist; AI last among features (needs the product corpus); deployment
-last but smoke-tested early (R2).
+from paid orders — the downloads themselves are deferred to **v2** with Phase 7); reviews
+after orders (eligibility needs purchase history); aggregations after all data writers exist;
+AI last among features (needs the product corpus); deployment last but smoke-tested early.
 
 ---
 
@@ -715,9 +727,9 @@ last but smoke-tested early (R2).
 - [ ] Registration/profile payloads cannot set `role`/`status` (try deliberately).
 - [ ] Buyer → Become a Seller → admin approves → seller dashboard opens; rejected applicant stays out of seller routes and sees the reason.
 - [ ] Seller creates product → `pending` → admin rejects with reason → seller sees reason → edits important field → back to `pending`.
-- [ ] Explore: search + category + price + rating + file type + all 4 sorts + pagination combined; only approved products returned; empty state data correct.
-- [ ] Checkout: totals computed by server (tamper the client payload and confirm no effect) → Stripe test payment → webhook flips order to `paid` → `totalSales` increments → download appears.
-- [ ] Download: purchaser gets a working short-lived URL; non-purchaser 403; blocked user 403 everywhere immediately.
+- [ ] Explore: search + category + price + rating + software + all 4 sorts + pagination combined; only approved products returned; empty state data correct.
+- [ ] Checkout: totals computed by server (tamper the client payload and confirm no effect) → Stripe test payment → webhook flips order to `paid` → `totalSales` increments.
+- [ ] Cover images: client uploads to ImgBB → the product stores the URL; non-https thumbnail → 400. (Downloads: **v2**, §7.6.) Blocked user loses every authenticated route immediately.
 - [ ] Reviews: only verified purchasers, one per product, no seller self-review, owner edit/delete, admin remove requires reason.
 - [ ] All three dashboards render only real aggregated data (spot-check two numbers by hand against the DB).
 - [ ] AI recommendation: loading state, success path, forced provider failure → graceful fallback.

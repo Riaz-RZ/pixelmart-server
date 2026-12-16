@@ -3,8 +3,9 @@
 Guidance for AI agents (and humans) working on this repository.
 
 **What this is:** the Express.js backend for *PixelMart — Digital Product Marketplace*
-(Assignment-10, CAT_0006). Multi-vendor digital goods: sellers list downloadable products,
-buyers purchase through Stripe, downloads are gated on paid orders.
+(Assignment-10, CAT_0006). Multi-vendor digital goods: sellers list products (cover images
+hosted on ImgBB), buyers purchase through Stripe. File storage and downloads are **v2**
+(plan §7.6) — this version has no file uploads or download endpoints.
 
 **Source of truth (approved — do not change without explicit user approval):**
 
@@ -43,9 +44,11 @@ These are hard rules. A change that violates them is a bug, even if tests pass.
    **fresh DB load of the user on every request** — blocked account → 403
    `ACCOUNT_BLOCKED` immediately; DB role wins over the token claim.
 3. **Never expose private file URLs or secrets:**
-   - `products.file.key` never appears in any response.
-   - The storage bucket stays **private**; downloads mint presigned GET URLs with
-     **≤ 5 minutes TTL** and require a paid-order entitlement check first.
+   - This version handles **no files**: cover images are uploaded by the browser to ImgBB
+     and only the `https` URL is stored — the server never proxies uploads.
+   - v2 (`products.file`): the key never appears in any response; the bucket stays
+     **private**; downloads mint presigned GET URLs with **≤ 5 minutes TTL** and require a
+     paid-order entitlement check first.
    - No secrets in responses, logs, or git: `DB_URI`, `STRIPE_*`, `AI_API_KEY`,
      `STORAGE_*_KEY`, `BETTER_AUTH_SECRET` stay in env only (`.env` is gitignored).
    - No card data, no raw Stripe payloads, no session/JWT material in any response.
@@ -67,8 +70,7 @@ user, session, account, products, orders, reviews
 
 - Everything else is **embedded**: seller application (`user.sellerApplication`), wishlist
   (`user.wishlist`), coupons (`user.platform.coupons`), payment records
-  (`orders.payment`), download log (`orders.items[].downloads`), product versions
-  (`products.versions[]`).
+  (`orders.payment`), product versions (`products.versions[]`).
 - **Categories are a constant list** in `src/config/constants.js` — not a collection.
 - **No `verification` collection** — email verification and password reset are forbidden
   by the assignment and must stay disabled in Better Auth.
@@ -134,7 +136,7 @@ routes → controllers → services → config / middleware / utils
 | Middleware | verb phrases | `verifyToken`, `requireRole`, `ensureDatabase` |
 | Role helpers | assignment names | `verifyAdmin`, `verifySeller`, `verifyBuyer` |
 | Error codes | `SCREAMING_SNAKE` from the contract §4.3 | `VALIDATION_ERROR`, `ACCOUNT_BLOCKED` |
-| Constants | `SCREAMING_SNAKE` in `config/constants.js` | `CATEGORIES`, `FILE_TYPES`, `PLATFORM_COMMISSION_RATE` |
+| Constants | `SCREAMING_SNAKE` in `config/constants.js` | `CATEGORIES`, `PLATFORM_COMMISSION_RATE` (`FILE_TYPES`: v2) |
 | Collections | exactly as in §2 (lowercase/singular as MongoDB names them) | `user`, `products` |
 | DB fields | `camelCase` | `effectivePrice`, `totalSales`, `buyerId` |
 | Envelope | always `{ success, message, data }` / `{ success, message, code }` | — |
@@ -153,7 +155,7 @@ Validate in controllers (shape) and services (business rules). Central helpers:
 - Enums are whitelisted server-side against `config/constants.js`:
   - `category`: `website-templates, ui-kits, source-code, graphics, illustrations,
     e-books, presentations, icons, fonts, photos, other`
-  - `fileType`: `zip, pdf, psd, ai, fig, sketch, svg, epub, pptx, docx, mp4, other`
+  - `fileType`: *(v2 — deferred with file storage)* `zip, pdf, psd, ai, fig, sketch, svg, epub, pptx, docx, mp4, other`
   - `sort`: `price_asc, price_desc, newest, best_selling, rating` (default `newest`) —
     **never** pass raw client input into Mongo sort.
 - `q` search: trimmed, 2–100 chars, regex metacharacters escaped (`escapeRegex`).
@@ -218,7 +220,7 @@ plan §5.
 | `STRIPE_WEBHOOK_SECRET` | Webhook signature verification |
 | `AI_API_KEY` | AI provider key — backend only, never echoed |
 | `AI_MODEL`, `AI_BASE_URL` | Provider config |
-| `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET`, `STORAGE_PUBLIC_ENDPOINT` | Private R2/S3 bucket |
+| `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET`, `STORAGE_PUBLIC_ENDPOINT` *(v2)* | Private R2/S3 bucket — **not required in this version**; needed only for the future storage phase (plan §7.6) |
 | `ADMIN_EMAIL` | One-time `promote-admin` script target |
 
 - `.env.example` lists every variable with placeholder values; `.env` is gitignored.
@@ -236,7 +238,7 @@ checklist-driven** (assignment §14). When writing code:
 2. **Security probes are mandatory** (try to break your own code):
    - Registration/profile payload with `"role": "admin"` → must stay `buyer`.
    - Checkout with tampered client prices → server totals unchanged.
-   - Download a product you didn't buy → 403; another user's order id → 404.
+   - Another user's order id → 404 (own order → 200). (v2: downloading a product you didn't buy → 403.)
    - Seller hits an admin route → 403; seller approves own product → route must not exist.
    - Block a user → their next request fails 403 everywhere.
    - Duplicate Stripe webhook delivery → no double `totalSales`.
@@ -246,7 +248,7 @@ checklist-driven** (assignment §14). When writing code:
    Seller Sales, admin lists) must show `IXSCAN`; `countDocuments` in parallel with the
    page query.
 5. **Envelope check:** every response (success and each error status) matches §6 above;
-   78 operations in `docs/openapi.yaml` stay in sync with implemented routes.
+   76 operations in `docs/openapi.yaml` stay in sync with implemented routes.
 6. **Six-collection check:** `show collections` → exactly the six names.
 7. Local smoke: `npm run dev` boots, `GET /api/health` → `{ status: "OK" }`, unknown
    route → 404 JSON.
@@ -273,13 +275,13 @@ checklist-driven** (assignment §14). When writing code:
 - **Serverless design rules:**
   - Light boot: validate env, lazy-init Stripe/storage clients, cache the Mongo
     connection promise at module scope (never open a client per request).
-  - Body limit ~4.5 MB → uploads go **direct-to-storage** via presigned PUT URLs.
+  - Body limit ~4.5 MB → cover images never pass through the API (browser → ImgBB); v2 file uploads go **direct-to-storage** via presigned PUT URLs.
   - AI calls capped at 10 s with the 502 fallback payload (stay inside the time limit).
   - `express.raw` webhook route registered **before** `express.json`.
 - **Config steps:** set env vars in Vercel → verify `/api/health` → register the Stripe
   webhook (`https://<api-domain>/api/webhooks/stripe`, events
   `checkout.session.completed` + `checkout.session.expired`) → set `CLIENT_URL` to the
-  exact frontend origin → end-to-end checkout → webhook → download on production.
+  exact frontend origin → end-to-end checkout → webhook → order marked paid on production.
 - **Definition of done for deploy:** no CORS errors, no 404/504 from the live frontend,
   private-page reload keeps the session, Stripe dashboard shows 200 webhook deliveries,
   README (name, purpose, live URL, features, packages) pushed, **≥12 descriptive server
@@ -291,6 +293,9 @@ checklist-driven** (assignment §14). When writing code:
 
 - No email verification or password reset (assignment forbids them; keeps the
   six-collection count).
+- No file storage or download endpoints in this version — v2 adds R2 with the
+  user-pre-approved `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` (install only
+  after explicit approval). Cover images are ImgBB URLs via client-side upload only.
 - No refunds, payouts, inventory, WebSockets, model training, or caching layers.
 - No manual "mark order paid" endpoint — ever.
 - Don't implement endpoints without following `docs/API_CONTRACT.md`; don't change the

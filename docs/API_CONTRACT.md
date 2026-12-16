@@ -118,7 +118,7 @@ Clients respond to any `401` by clearing the cached token, refetching it, and re
 
 | Role | Granted by | Can |
 |---|---|---|
-| `buyer` | Registration (default, all providers) | Browse/purchase/download/review, submit seller application, manage own profile/wishlist |
+| `buyer` | Registration (default, all providers) | Browse/purchase/review, submit seller application, manage own profile/wishlist |
 | `seller` | Admin approval of a seller application (role flips atomically) | Everything buyer can **plus** manage own products, sales/earnings/reviews-of-own-products |
 | `admin` | One-time `promote-admin` script (never self-service) | Full platform management; **cannot** mark orders paid manually |
 
@@ -144,7 +144,7 @@ service ownership check`.
 | Review | `buyerId` (author) | Public when `active`; author/admin/seller(product) | Author only | Author (hard) / admin (soft remove + reason) |
 | Seller application | `user._id` | Submitter (own) or admin | Admin (approve/reject) | — |
 | Profile / wishlist / cart | `user._id` | Own only | Own only (allowlist) | Own only |
-| Digital file | product's seller for upload; **paid buyers** for download | — | — | — |
+| Digital file — **v2 only** (no file storage in this version) | product's seller for upload; **paid buyers** for download | — | — | — |
 
 ### 3.4 Denial status decision table
 
@@ -223,7 +223,6 @@ Fixed-size section endpoints (featured/trending/recent/by-ids/wishlist) return
 |---|---|
 | `q` (search) | trimmed, 2–100 chars, regex metacharacters escaped server-side |
 | `category` | one of: `website-templates, ui-kits, source-code, graphics, illustrations, e-books, presentations, icons, fonts, photos, other` |
-| `fileType` | one of: `zip, pdf, psd, ai, fig, sketch, svg, epub, pptx, docx, mp4, other` |
 | `sort` | one of: `price_asc, price_desc, newest, best_selling, rating` (default `newest`) |
 | `rating` / `minRating` | integer 1–5 |
 | `regularPrice` | number 0–9999 |
@@ -238,8 +237,8 @@ Fixed-size section endpoints (featured/trending/recent/by-ids/wishlist) return
 ## 5. Resource schemas (shapes referenced by §6)
 
 > All examples show the **response projection**; fields marked *admin-only* are stripped for
-> other roles. `file.key`, password hashes, session/JWT material and raw gateway payloads are
-> **never** returned by any endpoint.
+> other roles. Password hashes, session/JWT material and raw gateway payloads (v2: also
+> `file.key`) are **never** returned by any endpoint.
 
 ### 5.1 `User`
 
@@ -277,8 +276,6 @@ Fixed-size section endpoints (featured/trending/recent/by-ids/wishlist) return
   "regularPrice": 29,
   "discountPrice": 19,
   "effectivePrice": 19,
-  "fileType": "zip",
-  "fileSize": "24.5 MB",
   "tags": ["dashboard", "figma", "dark mode"],
   "rating": { "avg": 4.7, "count": 12 },
   "totalSales": 47,
@@ -288,11 +285,14 @@ Fixed-size section endpoints (featured/trending/recent/by-ids/wishlist) return
 }
 ```
 
+> `thumbnail` is the product **cover image** — uploaded by the browser directly to ImgBB;
+> the server stores only the returned `https` URL (no file storage in this version).
+
 Additional fields by audience:
 
 | Audience | Extra fields |
 |---|---|
-| Owner (seller) / admin | `rejectionReason`, `reviewedAt`, `file: { mimeType, sizeBytes, originalName }` (never `file.key`), `versions[]` |
+| Owner (seller) / admin | `rejectionReason`, `reviewedAt`, `versions[]` · *(v2 adds `file: { mimeType, sizeBytes, originalName }` — never `file.key`)* |
 | Admin | `rejectionReason`, `reviewedBy` |
 
 ### 5.3 `Order`
@@ -310,15 +310,13 @@ Additional fields by audience:
       "title": "Nebula Dashboard UI Kit",
       "thumbnail": "https://i.ibb.co/xxxx/thumb.png",
       "category": "ui-kits",
-      "fileType": "zip",
       "sellerId": "675f0c1a2b3c4d5e6f7a8b9c",
       "sellerName": "Rafi Designs",
       "unitPrice": 29,
       "unitPricePaid": 19,
       "quantity": 1,
       "commissionAmount": 1.9,
-      "netAmount": 17.1,
-      "downloads": { "count": 2, "lastAt": "2026-11-21T07:10:00.000Z" }
+      "netAmount": 17.1
     }
   ],
   "subtotal": 19,
@@ -414,9 +412,8 @@ The cart is **client-held by default** (localStorage) — see §6.5. Server neve
 
 ```json
 {
-  "overview": { "totalPurchases": 5, "totalSpent": 84.5, "downloadableProducts": 5, "totalReviews": 3 },
-  "recentPurchases": [ { "orderNo": "PM-7K2Q9F", "createdAt": "…", "total": 19, "paymentStatus": "paid", "orderStatus": "paid", "itemCount": 1 } ],
-  "recentDownloads": [ { "productId": "…", "title": "…", "thumbnail": "…", "lastAt": "…" } ]
+  "overview": { "totalPurchases": 5, "totalSpent": 84.5, "purchasedProducts": 5, "totalReviews": 3 },
+  "recentPurchases": [ { "orderNo": "PM-7K2Q9F", "createdAt": "…", "total": 19, "paymentStatus": "paid", "orderStatus": "paid", "itemCount": 1 } ]
 }
 ```
 
@@ -574,7 +571,6 @@ embedded in `user.cart`, **no extra collection**):
 | `category` | enum | §4.5 |
 | `minPrice`, `maxPrice` | number ≥ 0 | applied to `effectivePrice` |
 | `minRating` | int 1–5 | applied to `rating.avg` |
-| `fileType` | enum | §4.5 |
 | `software` | string | exact match |
 | `sort` | enum | `price_asc \| price_desc \| newest \| best_selling \| rating` (default `newest`) |
 | `page`, `limit` | int | §4.1 |
@@ -689,23 +685,12 @@ embedded in `user.cart`, **no extra collection**):
   `400 { "received": false, "error": "Invalid webhook signature" }` on bad signature.
 - **Retries:** Stripe retries non-2xx; every write path is idempotent.
 
-### 6.12 Downloads
+### 6.12 Downloads — **not in this version (v2)**
 
-| Endpoint | Access | Purpose |
-|---|---|---|
-| `GET /api/downloads/{productId}` | Buyer + purchased | Mint short-lived file URL |
-
-- **Path:** `productId` (24-hex)
-- **Server checks:** active user → paid order (`status=paid`, `payment.status=paid`)
-  containing the product → product still has `file.key`.
-- **Response `data`:**
-  ```json
-  { "url": "https://storage…/products/…?X-Amz-Expires=300&…", "expiresAt": "2026-11-21T08:00:00.000Z", "fileName": "nebula-ui-kit.zip", "fileSize": "24.5 MB" }
-  ```
-  URL TTL ≤ 5 minutes; response includes `Content-Disposition` via signed params;
-  `items[].downloads` counter updated (`count`, `lastAt`).
-- **Errors:** 401, **403** (not purchased / not paid), 404 (product or file gone), 503
-- **Never returned:** `file.key` or any permanent/public URL.
+> No download endpoint exists in this version: products carry no digital file yet (plan
+> §7.6). Buyers still purchase through checkout and their entitlement is recorded in
+> `orders`; `GET /api/downloads/{productId}` (entitlement → ≤5 min presigned URL) will be
+> added together with private file storage. Clients must not code against it yet.
 
 ### 6.13 Reviews
 
@@ -746,7 +731,6 @@ recomputes product rating. **Response:** `data: { "review": Review }`.
 
 | Endpoint | Access | Purpose |
 |---|---|---|
-| `POST /api/seller/products/upload-url` | Seller | Presigned direct upload (private file) |
 | `GET /api/seller/products` | Seller | Own products (all statuses) |
 | `POST /api/seller/products` | Seller | Create product (`pending`) |
 | `GET /api/seller/products/{id}` | Seller + owner | Own product detail |
@@ -759,14 +743,7 @@ recomputes product rating. **Response:** `data: { "review": Review }`.
 | `GET /api/seller/reviews` | Seller | Reviews on own products (read-only) |
 | `PATCH /api/seller/profile` | Seller | Store/profile settings |
 
-**`POST /api/seller/products/upload-url`**
-- **Body:** `{ fileName: string(1–200, no path segments), mimeType: string, sizeBytes: int 1–MAX_FILE_SIZE (524288000) }`
-- **Response `data`:**
-  ```json
-  { "key": "products/<sellerId>/<newProductId>/<uuid>.zip", "method": "PUT", "uploadUrl": "https://storage…/…?X-Amz-Expires=600…", "expiresAt": "…", "headers": { "Content-Type": "application/zip" } }
-  ```
-  Conditions: content-length range + content-type; bucket private.
-- **Errors:** 400 (type/size not allowed), 401, 403, 429, 500 (storage config)
+> `POST /api/seller/products/upload-url` (presigned direct upload) is **v2** — see plan §7.6.
 
 **`GET /api/seller/products`**
 - **Query:** `status` ∈ `pending | approved | rejected | archived`, `q` (own products only),
@@ -784,27 +761,24 @@ recomputes product rating. **Response:** `data: { "review": Review }`.
     "software": "Figma",
     "shortDescription": "…(10–300)",
     "fullDescription": "…(20–5000)",
-    "thumbnail": "https://…",
-    "previewImages": ["https://…"],
-    "file": { "key": "products/…/….zip", "mimeType": "application/zip", "sizeBytes": 25697412, "originalName": "nebula.zip" },
-    "fileType": "zip",
-    "fileSize": "24.5 MB",
+    "thumbnail": "https://i.ibb.co/…/cover.png",
+    "previewImages": ["https://i.ibb.co/…/p1.png"],
     "regularPrice": 29,
     "discountPrice": 19,
-    "tags": ["dashboard", "figma"],
-    "fileType": "zip"
+    "tags": ["dashboard", "figma"]
   }
   ```
-  Server HEAD-verifies the object at `file.key` (exists, size, mime match) before saving;
-  computes `effectivePrice`; denormalizes `sellerName`; forces `status: "pending"`.
+  `thumbnail` must be a valid `https` URL — the browser uploads the cover image to ImgBB
+  first and sends the returned URL. Server computes `effectivePrice`; denormalizes
+  `sellerName`; forces `status: "pending"`. No file upload in this version (plan §7.6 = v2).
 - **Response `data`:** `{ "product": Product }`
-- **Errors:** 400 (validation / file missing or mismatched), 401, 403, 404 (key object not found → 400)
+- **Errors:** 400 (validation / bad thumbnail URL), 401, 403
 
 **`PATCH /api/seller/products/{id}`**
-- **Body:** any subset of the create body **except** `file` re-attach rules; allowlisted
-  fields only. Important fields (`name, category, regularPrice, discountPrice,
-  shortDescription, fullDescription, tags, fileType, file, software`) → `status` resets to
-  `pending` and `rejectionReason` clears (response reflects new status).
+- **Body:** any subset of the create body; allowlisted fields only. Important fields
+  (`name, category, regularPrice, discountPrice, shortDescription, fullDescription, tags,
+  software`) → `status` resets to `pending` and `rejectionReason` clears (response reflects
+  new status). *(v2 adds `file`, `fileType` to this list.)*
 - **Response `data`:** `{ "product": Product }` (owner projection)
 - **Errors:** 400, 401, **403** (not owner), 404
 
@@ -981,12 +955,12 @@ Errors: 400, 401, 403, 404, 409 (duplicate code).
 | Sellers (public) | 2 | 6.9 |
 | Orders & checkout | 3 | 6.10 |
 | Payments & webhook | 2 | 6.11 |
-| Downloads | 1 | 6.12 |
+| Downloads | 0 (v2 — see 6.12) | 6.12 |
 | Reviews | 5 | 6.13 |
-| Seller dashboard | 12 | 6.14 |
+| Seller dashboard | 11 | 6.14 |
 | Admin dashboard & management | 25 | 6.15 |
 | AI recommendations | 1 | 6.16 |
-| **Total** | **78** | — |
+| **Total** | **76** | — |
 
 ---
 
@@ -996,15 +970,16 @@ Errors: 400, 401, 403, 404, 409 (duplicate code).
 2. **Identity only from the verified token + DB** (§2.1) — never from bodies/queries.
 3. **Role gate → ownership check** in that order; denial status per §3.4.
 4. **Money only from the server** — checkout recomputes, webhook verifies (§6.10/6.11).
-5. **Private files** — key never leaves the server; downloads are entitlement + presigned
-   short-TTL URLs (§6.12).
+5. **No server-side file handling in this version** — cover images are uploaded by the
+   browser to ImgBB and only the URL is stored. v2 (plan §7.6): keys never leave the
+   server; downloads are entitlement + presigned short-TTL URLs (§6.12).
 6. **Pagination meta always present** on lists; `total` reflects active filters (§4.1/4.2).
-7. **Enums are whitelisted** server-side (`category`, `fileType`, `sort`, statuses) (§4.5).
+7. **Enums are whitelisted** server-side (`category`, `sort`, statuses) (§4.5).
 8. **Admin mutating actions require `reason`** where the assignment says so (product reject,
    review removal); conflicts → 409; last-admin → 409.
 9. **Only the webhook writes `paid`** — there is deliberately no manual "mark paid" route.
-10. **No sensitive data in any response**: password hashes, `file.key`, session/JWT material,
-    card data, raw gateway payloads.
+10. **No sensitive data in any response**: password hashes, session/JWT material, card data,
+    raw gateway payloads (v2 adds `file.key`).
 
 ---
 
