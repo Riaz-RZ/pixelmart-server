@@ -3,6 +3,9 @@ import {
   CATEGORY_VALUES,
   PRODUCT_STATUSES,
   ORDER_STATUSES,
+  PAYMENT_STATUSES,
+  ROLES,
+  USER_STATUS,
   REVIEW_STATUSES,
   SORT_OPTIONS,
   DEFAULT_SORT,
@@ -233,6 +236,43 @@ export function parseReviewSort(value, field = 'sort') {
     throw ApiError.badRequest(`${field} must be one of: ${REVIEW_SORTS.join(', ')}`);
   }
   return value;
+}
+
+export function parseRole(value, field = 'role') {
+  if (!ROLES.includes(value)) throw ApiError.badRequest(`${field} must be one of: ${ROLES.join(', ')}`);
+  return value;
+}
+
+export function parseUserStatus(value, field = 'status') {
+  if (value !== USER_STATUS.ACTIVE && value !== USER_STATUS.BLOCKED) {
+    throw ApiError.badRequest(`${field} must be active or blocked`);
+  }
+  return value;
+}
+
+export function parseOptionalRole(value, field = 'role') {
+  if (value === undefined || value === '') return undefined;
+  return parseRole(value, field);
+}
+
+export function parseOptionalUserStatus(value, field = 'status') {
+  if (value === undefined || value === '') return undefined;
+  return parseUserStatus(value, field);
+}
+
+export function parsePaymentStatus(value, field = 'status') {
+  if (value === undefined || value === '') return undefined;
+  if (!PAYMENT_STATUSES.includes(value)) {
+    throw ApiError.badRequest(`${field} must be one of: ${PAYMENT_STATUSES.join(', ')}`);
+  }
+  return value;
+}
+
+export function parseDateBound(value, field) {
+  if (value === undefined || value === '') return undefined;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw ApiError.badRequest(`${field} must be a valid ISO date`);
+  return date;
 }
 
 /** Optional exact-match software filter: trimmed, ≤ 100 chars (contract §6.8). */

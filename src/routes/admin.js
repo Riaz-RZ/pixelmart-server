@@ -22,6 +22,16 @@ import {
   removeAdminReview,
   restoreAdminReview,
 } from '../controllers/reviewController.js';
+import { getAdminStats } from '../controllers/dashboardController.js';
+import {
+  listAdminUsers,
+  getAdminUser,
+  changeAdminUserRole,
+  changeAdminUserStatus,
+  listAdminOrders,
+  getAdminOrder,
+  listAdminPayments,
+} from '../controllers/adminController.js';
 
 const router = Router();
 
@@ -87,5 +97,14 @@ router.delete(
 router.get('/reviews', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listAdminReviews));
 router.delete('/reviews/:id', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(removeAdminReview));
 router.patch('/reviews/:id/restore', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(restoreAdminReview));
+
+router.get('/stats', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(getAdminStats));
+router.get('/users', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listAdminUsers));
+router.get('/users/:id', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(getAdminUser));
+router.patch('/users/:id/role', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(changeAdminUserRole));
+router.patch('/users/:id/status', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(changeAdminUserStatus));
+router.get('/orders', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listAdminOrders));
+router.get('/orders/:id', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(getAdminOrder));
+router.get('/payments', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listAdminPayments));
 
 export default router;

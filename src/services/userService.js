@@ -82,3 +82,36 @@ export async function updateProfile(userId, patch) {
   }
   return serializeUser(updated);
 }
+
+/** Seller-only profile fields. Store-name changes backfill product/review names. */
+export async function updateSellerProfile(userId, patch) {
+  const users = getCollection(COLLECTIONS.USERS);
+  const _id = toUserId(userId);
+  const allowed = ['storeName', 'storeDescription', 'phone', 'bio', 'image'];
+  const safePatch = {};
+  for (const key of allowed) {
+    if (patch[key] !== undefined) safePatch[key] = patch[key];
+  }
+
+  if (Object.keys(safePatch).length === 0) {
+    const current = await users.findOne({ _id, role: 'seller' }, { projection: USER_PROJECTION });
+    if (!current) throw ApiError.forbidden('Seller profile not found');
+    return serializeUser(current);
+  }
+
+  const now = new Date();
+  const updated = await users.findOneAndUpdate(
+    { _id, role: 'seller' },
+    { $set: { ...safePatch, updatedAt: now } },
+    { returnDocument: 'after', projection: USER_PROJECTION }
+  );
+  if (!updated) throw ApiError.forbidden('Seller profile not found');
+
+  if (typeof safePatch.storeName === 'string') {
+    await getCollection(COLLECTIONS.PRODUCTS).updateMany(
+      { sellerId: _id },
+      { $set: { sellerName: safePatch.storeName, updatedAt: now } }
+    );
+  }
+  return serializeUser(updated);
+}
