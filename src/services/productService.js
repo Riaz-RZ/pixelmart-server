@@ -3,7 +3,7 @@ import { ApiError } from '../utils/ApiError.js';
 import { getCollection } from '../config/db.js';
 import { COLLECTIONS } from '../config/constants.js';
 import { buildPagination } from '../utils/pagination.js';
-import { escapeRegex } from '../utils/sanitize.js';
+import { buildProductQuery, buildSearchFilter, SORT_MAP } from '../utils/queryBuilder.js';
 import { toUserId } from './userService.js';
 
 // Every product write goes through this service (seller edits, admin
@@ -37,14 +37,8 @@ const IMPORTANT_FIELDS = Object.freeze([
   'software',
 ]);
 
-/** Whitelisted sort → Mongo sort spec. Raw client input never reaches Mongo. */
-const SORT_MAP = Object.freeze({
-  newest: { createdAt: -1, _id: -1 },
-  price_asc: { effectivePrice: 1, _id: -1 },
-  price_desc: { effectivePrice: -1, _id: -1 },
-  best_selling: { totalSales: -1, _id: -1 },
-  rating: { 'rating.avg': -1, _id: -1 },
-});
+// Whitelisted sort → Mongo sort spec now lives in utils/queryBuilder.js
+// (SORT_MAP — single source of truth shared with the public Explore builder).
 
 // One projection for every read; the serializer strips fields per audience
 // (public / owner / admin — contract §5.2).
@@ -71,6 +65,28 @@ const PRODUCT_PROJECTION = Object.freeze({
   versions: 1,
   createdAt: 1,
   updatedAt: 1,
+});
+
+// List/section reads (Explore, featured, trending, recent, by-ids): the
+// summary serializer never emits fullDescription or moderation fields, so we
+// never drag the (up to 5000-char) body across the wire for a card list.
+const SUMMARY_PROJECTION = Object.freeze({
+  sellerId: 1,
+  sellerName: 1,
+  name: 1,
+  category: 1,
+  software: 1,
+  shortDescription: 1,
+  thumbnail: 1,
+  previewImages: 1,
+  regularPrice: 1,
+  discountPrice: 1,
+  effectivePrice: 1,
+  tags: 1,
+  status: 1,
+  totalSales: 1,
+  rating: 1,
+  createdAt: 1,
 });
 
 function toProductId(productId) {
@@ -117,13 +133,37 @@ export function serializeProduct(doc, audience = 'public') {
   return out;
 }
 
+/**
+ * ProductSummary (contract §5.2 / openapi): the public card projection used
+ * by every catalog list — no fullDescription, no moderation fields, no
+ * updatedAt (public callers only ever see approved products).
+ */
+export function serializeProductSummary(doc) {
+  return {
+    _id: doc._id.toString(),
+    sellerId: doc.sellerId.toString(),
+    sellerName: doc.sellerName,
+    name: doc.name,
+    category: doc.category,
+    software: doc.software ?? null,
+    shortDescription: doc.shortDescription,
+    thumbnail: doc.thumbnail,
+    previewImages: doc.previewImages ?? [],
+    regularPrice: doc.regularPrice,
+    discountPrice: doc.discountPrice ?? null,
+    effectivePrice: doc.effectivePrice,
+    tags: doc.tags ?? [],
+    rating: doc.rating ?? { avg: 0, count: 0 },
+    totalSales: doc.totalSales ?? 0,
+    status: doc.status,
+    createdAt: doc.createdAt,
+  };
+}
+
 function buildOwnerFilter(sellerId, { status, q } = {}) {
   const filter = { sellerId: toUserId(sellerId) };
   if (status) filter.status = status;
-  if (q) {
-    const rx = { $regex: escapeRegex(q), $options: 'i' };
-    filter.$or = [{ name: rx }, { shortDescription: rx }, { tags: rx }];
-  }
+  if (q) filter.$or = buildSearchFilter(q, ['name', 'shortDescription', 'tags']);
   return filter;
 }
 
@@ -289,6 +329,87 @@ export async function getPublicProduct(productId) {
   return serializeProduct(doc, 'public');
 }
 
+/* ======================= Public catalog (Explore) ======================== */
+
+/**
+ * GET /api/products — Challenge-1: search + filters + sort + pagination all
+ * merge into ONE filter/sort pair (queryBuilder), and the page query runs in
+ * parallel with countDocuments so `total` is always the filtered count
+ * (plan §8.1, AGENTS.md §8.4).
+ */
+export async function searchProducts({ page, limit, skip, ...filters }) {
+  const { filter, sort } = buildProductQuery(filters);
+  const products = getCollection(COLLECTIONS.PRODUCTS);
+
+  const [total, docs] = await Promise.all([
+    products.countDocuments(filter),
+    products
+      .find(filter, { projection: SUMMARY_PROJECTION })
+      .sort(sort)
+      .skip(skip)
+      .limit(limit)
+      .toArray(),
+  ]);
+
+  return {
+    products: docs.map((doc) => serializeProductSummary(doc)),
+    pagination: buildPagination(total, page, limit),
+  };
+}
+
+/**
+ * Shared section query (featured/trending/recent): the same builder, one
+ * whitelisted sort and a server-clamped limit — sections return a plain
+ * `data: { products }` without pagination (contract §4.2).
+ */
+async function querySection(sortKey, limit) {
+  const { filter, sort } = buildProductQuery({ sort: sortKey });
+  const docs = await getCollection(COLLECTIONS.PRODUCTS)
+    .find(filter, { projection: SUMMARY_PROJECTION })
+    .sort(sort)
+    .limit(limit)
+    .toArray();
+
+  return { products: docs.map((doc) => serializeProductSummary(doc)) };
+}
+
+/** GET /api/products/featured — fixed 6 newest approved (openapi). */
+export function getFeaturedProducts() {
+  return querySection('newest', 6);
+}
+
+/** GET /api/products/trending — by totalSales; limit clamped to 1–20, default 8. */
+export function getTrendingProducts(limit) {
+  return querySection('best_selling', limit);
+}
+
+/** GET /api/products/recent — by createdAt desc; limit clamped, default 8. */
+export function getRecentProducts(limit) {
+  return querySection('newest', limit);
+}
+
+/**
+ * GET /api/products/by-ids — ≤3 ids for the comparison widget (contract
+ * §6.8). Approved only: missing or non-approved ids are silently omitted
+ * while the REQUEST ORDER is preserved.
+ */
+export async function getProductsByIds(ids) {
+  const docs = await getCollection(COLLECTIONS.PRODUCTS)
+    .find(
+      { _id: { $in: ids.map((id) => toProductId(id)) }, status: 'approved' },
+      { projection: SUMMARY_PROJECTION }
+    )
+    .toArray();
+
+  const found = new Map(docs.map((doc) => [doc._id.toString(), doc]));
+  const products = ids
+    .map((id) => found.get(id))
+    .filter((doc) => doc !== undefined)
+    .map((doc) => serializeProductSummary(doc));
+
+  return { products };
+}
+
 /* =========================== Admin moderation ============================ */
 
 /** GET /api/admin/products — every status; search/filter/paginate. */
@@ -296,17 +417,14 @@ export async function listProductsForAdmin({ status, category, q, page, limit, s
   const filter = {};
   if (status) filter.status = status;
   if (category) filter.category = category;
-  if (q) {
-    const rx = { $regex: escapeRegex(q), $options: 'i' };
-    filter.$or = [{ name: rx }, { sellerName: rx }, { tags: rx }];
-  }
+  if (q) filter.$or = buildSearchFilter(q, ['name', 'sellerName', 'tags']);
 
   const products = getCollection(COLLECTIONS.PRODUCTS);
   const [total, docs] = await Promise.all([
     products.countDocuments(filter),
     products
       .find(filter, { projection: PRODUCT_PROJECTION })
-      .sort({ createdAt: -1, _id: -1 })
+      .sort(SORT_MAP.newest)
       .skip(skip)
       .limit(limit)
       .toArray(),

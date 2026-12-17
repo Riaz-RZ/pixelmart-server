@@ -17,3 +17,14 @@ export function parsePagination(query = {}, { defaultLimit = 12, maxLimit = 50 }
 export function buildPagination(total, page, limit) {
   return { total, page, limit, totalPages: Math.ceil(total / limit) };
 }
+
+/**
+ * Section endpoints (trending / recent): own default 8, clamped to max 20.
+ * A missing, invalid or out-of-range limit falls back / clamps server-side
+ * instead of erroring (contract §4.1 — sections are not paginated lists).
+ */
+export function parseSectionLimit(query = {}, { defaultLimit = 8, maxLimit = 20 } = {}) {
+  const raw = Number.parseInt(query.limit, 10);
+  if (!Number.isInteger(raw) || raw < 1) return defaultLimit;
+  return Math.min(raw, maxLimit);
+}

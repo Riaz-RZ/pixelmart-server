@@ -170,3 +170,53 @@ export function parseSortOption(value, field = 'sort') {
   }
   return value;
 }
+
+/** Optional price bound: absent → undefined, else a finite number ≥ 0 (§4.5). */
+export function parsePriceBound(value, field) {
+  if (value === undefined || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) {
+    throw ApiError.badRequest(`${field} must be a number greater than or equal to 0`);
+  }
+  return n;
+}
+
+/** Optional minRating: absent → undefined, else an integer 1–5 (§4.5). */
+export function parseMinRating(value, field = 'minRating') {
+  if (value === undefined || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > 5) {
+    throw ApiError.badRequest(`${field} must be an integer between 1 and 5`);
+  }
+  return n;
+}
+
+/** Optional exact-match software filter: trimmed, ≤ 100 chars (contract §6.8). */
+export function parseSoftware(value, field = 'software') {
+  if (value === undefined || value === '') return undefined;
+  const result = String(value).trim();
+  if (result === '') return undefined;
+  if (result.length > 100) {
+    throw ApiError.badRequest(`${field} must be at most 100 characters`);
+  }
+  return result;
+}
+
+/**
+ * Comma-separated id list for `by-ids` (contract §6.8): required, 1–3 ids,
+ * every entry a 24-hex id — 400 on anything else, before any point read.
+ */
+export function parseIdsList(value, field = 'ids') {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw ApiError.badRequest(`${field} is required (comma-separated product ids)`);
+  }
+  const parts = value.split(',').map((part) => part.trim());
+  if (parts.some((part) => part === '')) {
+    throw ApiError.badRequest(`${field} must not contain empty values`);
+  }
+  if (parts.length > 3) {
+    throw ApiError.badRequest(`${field} must contain at most 3 ids`);
+  }
+  for (const id of parts) assertObjectId(id, field);
+  return parts;
+}

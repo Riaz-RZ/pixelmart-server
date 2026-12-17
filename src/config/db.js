@@ -11,6 +11,74 @@ let db = null;
 const ALLOWED_COLLECTIONS = new Set(Object.values(COLLECTIONS));
 
 /**
+ * Every application index from DATABASE_SCHEMA.md (§3.3, §6.5, §7.3, §8.2) —
+ * 21 specs across 4 collections. Better Auth's adapter owns its own indexes
+ * (`{email}` unique etc.). Created idempotently at boot, AFTER the
+ * six-collection guard (creating an index creates its collection, so the
+ * guard must run first). The scale-out `text` index (§6.5) is deliberately
+ * NOT created — it is a documented future option, not part of this version.
+ */
+const INDEX_SPECS = Object.freeze([
+  // user (3)
+  { collection: COLLECTIONS.USERS, key: { role: 1, status: 1 } },
+  { collection: COLLECTIONS.USERS, key: { createdAt: -1 } },
+  {
+    collection: COLLECTIONS.USERS,
+    key: { 'sellerApplication.status': 1, 'sellerApplication.submittedAt': -1 },
+  },
+  // products (7) — compound indexes lead with `status` (every public query filters it)
+  { collection: COLLECTIONS.PRODUCTS, key: { status: 1, createdAt: -1 } },
+  { collection: COLLECTIONS.PRODUCTS, key: { status: 1, effectivePrice: 1 } },
+  { collection: COLLECTIONS.PRODUCTS, key: { status: 1, totalSales: -1 } },
+  { collection: COLLECTIONS.PRODUCTS, key: { status: 1, 'rating.avg': -1 } },
+  { collection: COLLECTIONS.PRODUCTS, key: { status: 1, category: 1 } },
+  { collection: COLLECTIONS.PRODUCTS, key: { sellerId: 1, status: 1, createdAt: -1 } },
+  { collection: COLLECTIONS.PRODUCTS, key: { tags: 1 } }, // multikey
+  // orders (7)
+  { collection: COLLECTIONS.ORDERS, key: { orderNo: 1 }, options: { unique: true } },
+  { collection: COLLECTIONS.ORDERS, key: { buyerId: 1, createdAt: -1 } },
+  {
+    collection: COLLECTIONS.ORDERS,
+    key: { 'payment.sessionId': 1 },
+    options: { unique: true, sparse: true }, // webhook idempotency
+  },
+  { collection: COLLECTIONS.ORDERS, key: { 'payment.transactionId': 1 }, options: { sparse: true } },
+  { collection: COLLECTIONS.ORDERS, key: { buyerEmail: 1 } },
+  { collection: COLLECTIONS.ORDERS, key: { status: 1, createdAt: -1 } },
+  { collection: COLLECTIONS.ORDERS, key: { 'items.sellerId': 1, createdAt: -1 } },
+  // reviews (4)
+  {
+    collection: COLLECTIONS.REVIEWS,
+    key: { productId: 1, buyerId: 1 },
+    options: { unique: true, partialFilterExpression: { status: 'active' } },
+  },
+  { collection: COLLECTIONS.REVIEWS, key: { productId: 1, status: 1, createdAt: -1 } },
+  { collection: COLLECTIONS.REVIEWS, key: { buyerId: 1, createdAt: -1 } },
+  { collection: COLLECTIONS.REVIEWS, key: { status: 1, createdAt: -1 } },
+]);
+
+/**
+ * Idempotent index creation (schema §12): each spec has its own `.catch()`
+ * so a duplicate or key-pattern conflict logs a warning and NEVER crashes
+ * boot. Specs run in parallel — one warm-up round trip, not twenty-one.
+ */
+async function ensureIndexes(database) {
+  await Promise.all(
+    INDEX_SPECS.map((spec) =>
+      database
+        .collection(spec.collection)
+        .createIndex(spec.key, spec.options ?? {})
+        .catch((err) => {
+          logger.warn(
+            `Index skipped: ${spec.collection} ${JSON.stringify(spec.key)} — ${err.message}`
+          );
+        })
+    )
+  );
+  logger.info(`Indexes ensured: ${INDEX_SPECS.length} specs across user, products, orders, reviews`);
+}
+
+/**
  * Connect to MongoDB once; subsequent calls return the same promise.
  * On failure the cache is cleared so a later invocation can retry.
  */
@@ -37,6 +105,12 @@ export function connectToMongoDB() {
     logger.info(
       existing.length > 0 ? `Collections present: ${existing.join(', ')}` : 'Collections present: (none yet)'
     );
+
+    // Application indexes (schema §12) — after the guard (creating an index
+    // creates its collection), idempotent, each with its own catch so index
+    // trouble logs a warning instead of failing boot.
+    await ensureIndexes(db);
+
     return client;
   })().catch((err) => {
     connectionPromise = null;
