@@ -16,13 +16,28 @@ hosted on ImgBB), buyers purchase through Stripe. File storage and downloads are
 | [`docs/API_CONTRACT.md`](./docs/API_CONTRACT.md) | Every endpoint: method, body, query, response, access |
 | [`docs/openapi.yaml`](./docs/openapi.yaml) | Machine-readable mirror of the API contract (OpenAPI 3.0.3) |
 
-**Status:** Phases 0–6 of the plan (§13) are implemented, tested and committed —
-bootstrap (env/db/health/errors), auth (JWT verification + role gates + profile),
-seller applications, products with admin moderation, query engine + Explore suite,
-and orders with Stripe checkout/webhook verification. Phase 7 (file storage &
-downloads) is **v2 — deferred**; next up is Phase 8 (Reviews), then Phase 9
-(dashboards). When implementing, follow the phase order in the plan (§13) and keep
-the contract as written.
+**Status:** Phases 0–6, 8–11 of the plan (§13) are implemented and committed:
+bootstrap, auth, seller applications, products with admin moderation, query/Explore,
+Stripe checkout/webhooks, reviews, dashboards/admin management, optional wishlist,
+comparison, and coupons. Phase 7 (file storage & downloads) is **v2 — deferred**.
+The remaining backend feature is Phase 10 (AI recommendations). Phase 12 (deployment,
+production smoke testing, README, and submission polish) also remains.
+
+Current implementation gaps are:
+- No `POST /api/ai/recommendations` route or `aiService` yet.
+- No README/live deployment section is present in this repository.
+- Production deployment, live CORS/webhook/purchase smoke tests, and final acceptance
+  checklist runs are not complete.
+- Database, security, aggregation, and endpoint behavior still need phase/checklist
+  verification; in particular the local database currently contains the forbidden
+  `jwks` and `verification` collections and must be cleaned/reset before local boot
+  or submission verification.
+- Optional seller verification/update-notification features are not required once the
+  minimum Phase 11 choices are complete; wishlist, comparison, and coupons satisfy
+  the ≥2 optional-feature rule.
+
+When implementing, follow the phase order in the plan (§13), keep the contract as
+written, and do not add a seventh collection or deferred file-storage behavior.
 
 ---
 
