@@ -61,5 +61,12 @@ export const SORT_OPTIONS = Object.freeze([
 ]);
 export const DEFAULT_SORT = 'newest';
 
+/** Review moderation states (schema §8.1): "removed" = admin soft delete. */
+export const REVIEW_STATUSES = Object.freeze(['active', 'removed']);
+
+/** Review list sorts (contract §6.13 product reviews). */
+export const REVIEW_SORTS = Object.freeze(['newest', 'oldest', 'rating_desc']);
+export const DEFAULT_REVIEW_SORT = 'newest';
+
 /** 10% platform commission / 90% seller net on every paid item (plan §7.4). */
 export const PLATFORM_COMMISSION_RATE = 0.1;

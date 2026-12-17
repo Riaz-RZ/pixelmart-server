@@ -10,12 +10,13 @@ import {
   updateMyProduct,
   deleteMyProduct,
 } from '../controllers/sellerProductController.js';
+import { listSellerReviews } from '../controllers/reviewController.js';
 
 const router = Router();
 
 // Seller dashboard (plan §9.5): verifyToken → verifySeller → controller.
 // Ownership of the specific product is checked inside the service (403).
-// Later phases mount sales/earnings/stats/reviews/profile here too.
+// Later phases mount sales/earnings/stats/profile here too.
 router.get('/products', ensureDatabase, verifyToken, verifySeller, asyncHandler(listMyProducts));
 router.post('/products', ensureDatabase, verifyToken, verifySeller, asyncHandler(createMyProduct));
 router.get(
@@ -39,5 +40,8 @@ router.delete(
   verifySeller,
   asyncHandler(deleteMyProduct)
 );
+
+// Reviews on own products — READ-ONLY (contract §6.14: no mutation rights).
+router.get('/reviews', ensureDatabase, verifyToken, verifySeller, asyncHandler(listSellerReviews));
 
 export default router;

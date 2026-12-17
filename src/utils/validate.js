@@ -1,5 +1,14 @@
 import { ApiError } from './ApiError.js';
-import { CATEGORY_VALUES, PRODUCT_STATUSES, ORDER_STATUSES, SORT_OPTIONS, DEFAULT_SORT } from '../config/constants.js';
+import {
+  CATEGORY_VALUES,
+  PRODUCT_STATUSES,
+  ORDER_STATUSES,
+  REVIEW_STATUSES,
+  SORT_OPTIONS,
+  DEFAULT_SORT,
+  REVIEW_SORTS,
+  DEFAULT_REVIEW_SORT,
+} from '../config/constants.js';
 
 // Hand-rolled validation helpers (no schema framework — AGENTS.md §5).
 // Every helper throws ApiError.badRequest(...) with a field-specific message.
@@ -160,6 +169,15 @@ export function parseOrderStatus(value, field = 'status') {
   return value;
 }
 
+/** Optional review moderation filter: absent → undefined, else whitelisted (§6.16). */
+export function parseReviewStatus(value, field = 'status') {
+  if (value === undefined || value === '') return undefined;
+  if (!REVIEW_STATUSES.includes(value)) {
+    throw ApiError.badRequest(`${field} must be one of: ${REVIEW_STATUSES.join(', ')}`);
+  }
+  return value;
+}
+
 /** Optional category filter against the constant list (never a collection). */
 export function parseCategoryFilter(value, field = 'category') {
   if (value === undefined || value === '') return undefined;
@@ -198,6 +216,23 @@ export function parseMinRating(value, field = 'minRating') {
     throw ApiError.badRequest(`${field} must be an integer between 1 and 5`);
   }
   return n;
+}
+
+/** Required review rating: an integer 1–5 (contract §6.13). */
+export function requiredRating(value, field = 'rating') {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 5) {
+    throw ApiError.badRequest(`${field} must be an integer between 1 and 5`);
+  }
+  return value;
+}
+
+/** Review list sort whitelist: absent → default, else one of three (§6.13). */
+export function parseReviewSort(value, field = 'sort') {
+  if (value === undefined || value === '') return DEFAULT_REVIEW_SORT;
+  if (!REVIEW_SORTS.includes(value)) {
+    throw ApiError.badRequest(`${field} must be one of: ${REVIEW_SORTS.join(', ')}`);
+  }
+  return value;
 }
 
 /** Optional exact-match software filter: trimmed, ≤ 100 chars (contract §6.8). */

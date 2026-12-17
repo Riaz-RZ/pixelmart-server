@@ -17,11 +17,16 @@ import {
   restoreProduct,
   deleteProduct,
 } from '../controllers/adminProductController.js';
+import {
+  listAdminReviews,
+  removeAdminReview,
+  restoreAdminReview,
+} from '../controllers/reviewController.js';
 
 const router = Router();
 
 // Every admin route: verifyToken + verifyAdmin (plan §9.6). Later phases
-// (users, orders, payments, reviews, stats) mount here too.
+// (users, orders, payments, stats) mount here too.
 router.get('/seller-applications', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listApplications));
 router.patch(
   '/seller-applications/:id/approve',
@@ -76,5 +81,11 @@ router.delete(
   verifyAdmin,
   asyncHandler(deleteProduct)
 );
+
+// Review moderation (plan §7.7): soft remove with a required reason + restore.
+// Admins never edit review content — only status/reason fields change.
+router.get('/reviews', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listAdminReviews));
+router.delete('/reviews/:id', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(removeAdminReview));
+router.patch('/reviews/:id/restore', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(restoreAdminReview));
 
 export default router;

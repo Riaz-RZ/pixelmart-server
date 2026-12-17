@@ -287,6 +287,16 @@ export async function updateProduct(sellerId, productId, patch) {
   }
 
   await products.updateOne({ _id: doc._id }, { $set });
+
+  // Schema §8.1: review productTitle snapshots follow a rename (single place
+  // where a product name can change — admin moderation never edits names).
+  if (typeof patch.name === 'string' && patch.name !== doc.name) {
+    await getCollection(COLLECTIONS.REVIEWS).updateMany(
+      { productId: doc._id },
+      { $set: { productTitle: patch.name } }
+    );
+  }
+
   const updated = await products.findOne({ _id: doc._id }, { projection: PRODUCT_PROJECTION });
   return serializeProduct(updated, 'owner');
 }

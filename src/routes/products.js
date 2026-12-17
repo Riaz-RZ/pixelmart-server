@@ -9,6 +9,7 @@ import {
   getProductsByIds,
   getProduct,
 } from '../controllers/productController.js';
+import { listProductReviews } from '../controllers/reviewController.js';
 
 const router = Router();
 
@@ -20,6 +21,7 @@ router.get('/featured', ensureDatabase, asyncHandler(getFeaturedProducts));
 router.get('/trending', ensureDatabase, asyncHandler(getTrendingProducts));
 router.get('/recent', ensureDatabase, asyncHandler(getRecentProducts));
 router.get('/by-ids', ensureDatabase, asyncHandler(getProductsByIds));
+router.get('/:id/reviews', ensureDatabase, asyncHandler(listProductReviews));
 router.get('/:id', ensureDatabase, asyncHandler(getProduct));
 
 export default router;
