@@ -25,6 +25,7 @@ import {
   STRIPE_CURRENCY,
 } from '../config/constants.js';
 import { getStripe, createCheckoutSession } from './paymentService.js';
+import { reserveCoupon, rollbackCoupon } from './couponService.js';
 
 // --- Money ------------------------------------------------------------------
 
@@ -79,11 +80,16 @@ function parseCheckoutBody(body) {
     return { productId: productId.toLowerCase(), quantity };
   });
 
-  if (couponCode !== undefined && typeof couponCode === 'string' && couponCode.length > 40) {
-    throw ApiError.badRequest('couponCode must be 40 characters or fewer');
+  let parsedCouponCode;
+  if (couponCode !== undefined) {
+    if (typeof couponCode !== 'string') throw ApiError.badRequest('couponCode must be a string');
+    parsedCouponCode = couponCode.trim().toUpperCase();
+    if (parsedCouponCode.length < 1 || parsedCouponCode.length > 40) {
+      throw ApiError.badRequest('couponCode must be between 1 and 40 characters');
+    }
   }
 
-  return { items: parsedItems };
+  return { items: parsedItems, couponCode: parsedCouponCode };
 }
 
 // --- Serializers ------------------------------------------------------------
@@ -131,6 +137,7 @@ function serializeOrder(order) {
     subtotal: order.subtotal,
     discountTotal: order.discountTotal,
     total: order.total,
+    ...(order.coupon ? { coupon: order.coupon } : {}),
     currency: order.currency,
     status: order.status,
     payment: serializePayment(order.payment),
@@ -147,7 +154,7 @@ function serializeOrder(order) {
  * Client prices are ignored; everything is recomputed from `products`.
  */
 export async function checkout(user, body) {
-  const { items } = parseCheckoutBody(body);
+  const { items, couponCode } = parseCheckoutBody(body);
 
   // 1. Stripe client first: a missing STRIPE_SECRET_KEY fails BEFORE any write
   //    (contract §6.10: 500 on Stripe init).
@@ -224,8 +231,31 @@ export async function checkout(user, body) {
   });
 
   const subtotal = fromCents(subtotalCents);
-  const discountTotal = 0; // item discount already lives in effectivePrice; coupons are Phase 11
-  const total = subtotal; // total = subtotal - discountTotal
+  const couponReservation = await reserveCoupon(couponCode, user.id, subtotalCents);
+  // Apply the coupon discount to Stripe line amounts so Stripe's amount_total
+  // matches the server-computed order total. Quantity means each adjusted
+  // unit amount must remain divisible as cents.
+  let remainingDiscountCents = couponReservation?.discountCents ?? 0;
+  for (const line of lineItems) {
+    if (remainingDiscountCents <= 0) break;
+    const lineCents = line.price_data.unit_amount * line.quantity;
+    const reduction = Math.min(lineCents, remainingDiscountCents);
+    const remainingLineCents = lineCents - reduction;
+    if (remainingLineCents > 0) {
+      line.price_data.unit_amount = Math.floor(remainingLineCents / line.quantity);
+    } else {
+      line.quantity = 0;
+    }
+    const actualReduction = remainingLineCents > 0
+      ? lineCents - line.price_data.unit_amount * line.quantity
+      : lineCents;
+    remainingDiscountCents -= actualReduction;
+  }
+  const discountedLineItems = lineItems.filter((line) => line.quantity > 0);
+  const appliedDiscountCents = (couponReservation?.discountCents ?? 0) - Math.max(remainingDiscountCents, 0);
+  if (couponReservation) couponReservation.snapshot.amount = fromCents(appliedDiscountCents);
+  const discountTotal = couponReservation ? couponReservation.snapshot.amount : 0;
+  const total = fromCents(subtotalCents - appliedDiscountCents);
 
   // 3. Insert the order (status "pending", payment "pending").
   //    NOTE: payment.sessionId is deliberately ABSENT here — its index is
@@ -243,6 +273,7 @@ export async function checkout(user, body) {
       subtotal,
       discountTotal,
       total,
+      ...(couponReservation ? { coupon: couponReservation.snapshot } : {}),
       currency: STRIPE_CURRENCY,
       status: 'pending',
       payment: {
@@ -263,6 +294,7 @@ export async function checkout(user, body) {
     } catch (error) {
       // Duplicate orderNo (~1 in 6536) — regenerate a few times, then rethrow.
       if (error?.code === 11000 && attempt < 3) continue;
+      await rollbackCoupon(couponCode, user.id);
       throw error;
     }
   }
@@ -271,7 +303,7 @@ export async function checkout(user, body) {
   let session;
   try {
     session = await createCheckoutSession({
-      lineItems,
+      lineItems: discountedLineItems,
       orderId: order._id.toString(),
       orderNo: order.orderNo,
       buyerEmail: user.email,
@@ -279,6 +311,7 @@ export async function checkout(user, body) {
     });
   } catch (error) {
     await orders.deleteOne({ _id: order._id }).catch(() => {});
+    await rollbackCoupon(couponCode, user.id);
     throw error;
   }
 

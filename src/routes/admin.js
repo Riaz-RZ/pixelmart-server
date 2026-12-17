@@ -32,6 +32,12 @@ import {
   getAdminOrder,
   listAdminPayments,
 } from '../controllers/adminController.js';
+import {
+  listCoupons,
+  createCoupon,
+  updateCoupon,
+  deleteCoupon,
+} from '../controllers/couponController.js';
 
 const router = Router();
 
@@ -106,5 +112,9 @@ router.patch('/users/:id/status', ensureDatabase, verifyToken, verifyAdmin, asyn
 router.get('/orders', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listAdminOrders));
 router.get('/orders/:id', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(getAdminOrder));
 router.get('/payments', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listAdminPayments));
+router.get('/coupons', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(listCoupons));
+router.post('/coupons', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(createCoupon));
+router.patch('/coupons/:id', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(updateCoupon));
+router.delete('/coupons/:id', ensureDatabase, verifyToken, verifyAdmin, asyncHandler(deleteCoupon));
 
 export default router;
