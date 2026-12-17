@@ -22,8 +22,11 @@ app.use(
   })
 );
 
-// Phase 6 note: the Stripe webhook route mounts with express.raw(...)
-// BEFORE this line — signature verification needs the exact bytes.
+// Stripe webhook body parser — mounted BEFORE express.json() so the signature
+// (computed over the exact raw bytes) verifies correctly. The path must stay
+// '/api/webhooks/stripe' (plan 7.4).
+app.use('/api/webhooks/stripe', express.raw({ type: 'application/json' }));
+
 app.use(express.json({ limit: '1mb' }));
 
 app.use('/api', apiRouter);

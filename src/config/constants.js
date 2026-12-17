@@ -39,6 +39,18 @@ export const CATEGORY_VALUES = Object.freeze(CATEGORIES.map((c) => c.value));
 /** Product moderation states (schema §6.3 state machine). */
 export const PRODUCT_STATUSES = Object.freeze(['pending', 'approved', 'rejected', 'archived']);
 
+/** Order states (schema §7.1): pending → paid | failed | cancelled. */
+export const ORDER_STATUSES = Object.freeze(['pending', 'paid', 'failed', 'cancelled']);
+
+/** Embedded `orders.payment.status` values (schema §7.1). */
+export const PAYMENT_STATUSES = Object.freeze(['pending', 'paid', 'failed', 'refunded']);
+
+/** Stripe Checkout currency (schema §7.1). */
+export const STRIPE_CURRENCY = 'usd';
+
+/** Human-friendly order id prefix, e.g. `PM-7K2Q9F` (schema §7.1). */
+export const ORDER_NO_PREFIX = 'PM-';
+
 /** Sort whitelist — raw client input is never passed to Mongo (contract §4.5). */
 export const SORT_OPTIONS = Object.freeze([
   'price_asc',

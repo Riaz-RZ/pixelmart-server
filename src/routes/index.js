@@ -6,6 +6,8 @@ import usersRoutes from './users.js';
 import sellerApplicationsRoutes from './sellerApplications.js';
 import sellerRoutes from './seller.js';
 import adminRoutes from './admin.js';
+import ordersRoutes from './orders.js';
+import paymentsRoutes, { webhookRouter } from './payments.js';
 
 // Every API router mounts here, under /api (see app.js).
 const apiRouter = Router();
@@ -17,7 +19,11 @@ apiRouter.use('/users', usersRoutes);
 apiRouter.use('/seller-applications', sellerApplicationsRoutes);
 apiRouter.use('/seller', sellerRoutes);
 apiRouter.use('/admin', adminRoutes);
+apiRouter.use('/orders', ordersRoutes);
+apiRouter.use('/payments', paymentsRoutes);
 
-// Later phases mount here: sellers, reviews, orders, payments, ai.
+// Stripe webhook: signature is verified over the exact raw bytes, so app.js
+// mounts express.raw for '/api/webhooks/stripe' BEFORE express.json().
+apiRouter.use('/webhooks', webhookRouter);
 
 export default apiRouter;

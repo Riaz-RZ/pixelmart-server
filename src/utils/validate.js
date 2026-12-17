@@ -1,5 +1,5 @@
 import { ApiError } from './ApiError.js';
-import { CATEGORY_VALUES, PRODUCT_STATUSES, SORT_OPTIONS, DEFAULT_SORT } from '../config/constants.js';
+import { CATEGORY_VALUES, PRODUCT_STATUSES, ORDER_STATUSES, SORT_OPTIONS, DEFAULT_SORT } from '../config/constants.js';
 
 // Hand-rolled validation helpers (no schema framework — AGENTS.md §5).
 // Every helper throws ApiError.badRequest(...) with a field-specific message.
@@ -147,6 +147,15 @@ export function parseStatusFilter(value, field = 'status') {
   if (value === undefined || value === '') return undefined;
   if (!PRODUCT_STATUSES.includes(value)) {
     throw ApiError.badRequest(`${field} must be pending, approved, rejected or archived`);
+  }
+  return value;
+}
+
+/** Optional order-status filter: absent → undefined, else whitelisted (§6.10). */
+export function parseOrderStatus(value, field = 'status') {
+  if (value === undefined || value === '') return undefined;
+  if (!ORDER_STATUSES.includes(value)) {
+    throw ApiError.badRequest(`${field} must be one of: ${ORDER_STATUSES.join(', ')}`);
   }
   return value;
 }
