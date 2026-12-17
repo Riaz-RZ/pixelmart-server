@@ -16,8 +16,13 @@ hosted on ImgBB), buyers purchase through Stripe. File storage and downloads are
 | [`docs/API_CONTRACT.md`](./docs/API_CONTRACT.md) | Every endpoint: method, body, query, response, access |
 | [`docs/openapi.yaml`](./docs/openapi.yaml) | Machine-readable mirror of the API contract (OpenAPI 3.0.3) |
 
-**Status:** docs-only so far. No application code exists yet. When implementing, follow the
-phase order in the plan (§13) and keep the contract as written.
+**Status:** Phases 0–6 of the plan (§13) are implemented, tested and committed —
+bootstrap (env/db/health/errors), auth (JWT verification + role gates + profile),
+seller applications, products with admin moderation, query engine + Explore suite,
+and orders with Stripe checkout/webhook verification. Phase 7 (file storage &
+downloads) is **v2 — deferred**; next up is Phase 8 (Reviews), then Phase 9
+(dashboards). When implementing, follow the phase order in the plan (§13) and keep
+the contract as written.
 
 ---
 
@@ -231,7 +236,10 @@ plan §5.
 ## 8. Testing requirements
 
 There is no test framework in the plan's dependency list — testing is **manual +
-checklist-driven** (assignment §14). When writing code:
+checklist-driven** (assignment §14). Phase tests so far are written as a temporary
+`.tmp-*.mjs` script (plain `fetch` + `check()` counters, DB fixtures created up
+front and removed in `finally`, deleted after the run) — reuse that pattern rather
+than adding a test dependency. When writing code:
 
 1. **Run the acceptance checklist** in plan §14 before calling any phase done —
    functional, technical, and deployment sections.
@@ -249,7 +257,9 @@ checklist-driven** (assignment §14). When writing code:
    page query.
 5. **Envelope check:** every response (success and each error status) matches §6 above;
    76 operations in `docs/openapi.yaml` stay in sync with implemented routes.
-6. **Six-collection check:** `show collections` → exactly the six names.
+6. **Six-collection check:** `show collections` → exactly the six names
+   (`session`/`account` appear only once Better Auth first runs — their absence is
+   fine early on; a **seventh** collection is never fine).
 7. Local smoke: `npm run dev` boots, `GET /api/health` → `{ status: "OK" }`, unknown
    route → 404 JSON.
 8. If a test framework is later requested, prefer `node:test` (built-in) over new deps.
