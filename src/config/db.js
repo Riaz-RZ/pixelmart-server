@@ -11,10 +11,21 @@ let db = null;
 const ALLOWED_COLLECTIONS = new Set(Object.values(COLLECTIONS));
 
 /**
+ * Better Auth owns two extra collections in this database — an APPROVED
+ * deviation from the assignment's six-collection rule (AGENTS §2, plan §1):
+ *   jwks         — signing keys for the `jwt()` plugin (verified via /jwks)
+ *   verification — OAuth state only; email verification and password reset
+ *                  stay DISABLED (plan §7.1 / B4).
+ * They are tolerated at boot only: `getCollection()` still refuses them, so
+ * application code can never read or write either one.
+ */
+const BETTER_AUTH_COLLECTIONS = new Set(['jwks', 'verification']);
+
+/**
  * Every application index from DATABASE_SCHEMA.md (§3.3, §6.5, §7.3, §8.2) —
  * 21 specs across 4 collections. Better Auth's adapter owns its own indexes
  * (`{email}` unique etc.). Created idempotently at boot, AFTER the
- * six-collection guard (creating an index creates its collection, so the
+ * collection guard (creating an index creates its collection, so the
  * guard must run first). The scale-out `text` index (§6.5) is deliberately
  * NOT created — it is a documented future option, not part of this version.
  */
@@ -90,14 +101,16 @@ export function connectToMongoDB() {
     await client.connect();
     db = client.db(env.dbName);
 
-    // Six-collection guard (plan R1): fail loudly if a seventh collection
-    // appears (e.g. Better Auth `verification` — must stay disabled).
+    // Collection guard (plan R1): fail loudly if anything beyond the six
+    // application collections + the two Better Auth-owned ones appears.
     const existing = (await db.listCollections().toArray()).map((c) => c.name);
-    const unexpected = existing.filter((name) => !ALLOWED_COLLECTIONS.has(name));
+    const unexpected = existing.filter(
+      (name) => !ALLOWED_COLLECTIONS.has(name) && !BETTER_AUTH_COLLECTIONS.has(name)
+    );
     if (unexpected.length > 0) {
       throw new Error(
-        `Six-collection rule violated in "${env.dbName}" — unexpected collection(s): ${unexpected.join(', ')}. ` +
-          'Allowed: user, session, account, products, orders, reviews.'
+        `Collection guard violated in "${env.dbName}" — unexpected collection(s): ${unexpected.join(', ')}. ` +
+          'Allowed: user, session, account, products, orders, reviews (+ Better Auth: jwks, verification).'
       );
     }
 
@@ -105,6 +118,10 @@ export function connectToMongoDB() {
     logger.info(
       existing.length > 0 ? `Collections present: ${existing.join(', ')}` : 'Collections present: (none yet)'
     );
+    const betterAuthPresent = existing.filter((name) => BETTER_AUTH_COLLECTIONS.has(name));
+    if (betterAuthPresent.length > 0) {
+      logger.info(`Better Auth collections present (approved): ${betterAuthPresent.join(', ')}`);
+    }
 
     // Application indexes (schema §12) — after the guard (creating an index
     // creates its collection), idempotent, each with its own catch so index
@@ -127,7 +144,8 @@ export function getDb() {
   return db;
 }
 
-/** Accessor for the six mandated collections only — typos and a 7th name throw. */
+/** Accessor for the six application collections only — the Better Auth-owned
+ * `jwks`/`verification` and any other name throw (guard: AGENTS §2). */
 export function getCollection(name) {
   if (!ALLOWED_COLLECTIONS.has(name)) {
     throw new Error(`Unknown collection "${name}". Allowed: ${[...ALLOWED_COLLECTIONS].join(', ')}`);

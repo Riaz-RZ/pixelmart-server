@@ -15,8 +15,8 @@
 | JavaScript (ES modules) | `"type": "module"` everywhere; `.js` extensions in imports. |
 | **Better Auth** + MongoDB adapter, JWT + role-based auth | Better Auth runs in the Next.js app (cohort pattern from `mentorlagbe-client`); the Express API verifies its JWT via JWKS (§6). |
 | Exactly **three roles**: admin, seller, buyer | `user.role` enum + `requireRole()` middleware; registration always forces `buyer` (§6.5). |
-| **Exactly six collections** | `user, session, account, products, orders, reviews` — everything else embedded (schema doc §1). |
-| No email verification / forgot-password | Never enabled → Better Auth's `verification` collection never exists → six-collection count holds. |
+| **Exactly six collections** *(approved exception, Dec 2026)* | `user, session, account, products, orders, reviews` — everything else embedded (schema doc §1). **Plus** Better Auth's own `jwks` + `verification` (8 total): plain `jwt()` needs `jwks`, OAuth state needs `verification`. Earlier attempts to avoid them (static keyring, in-memory `secondaryStorage`) broke login — sessions must persist to MongoDB. |
+| No email verification / forgot-password | Never enabled → `verification` holds **OAuth state only** (email verification/reset stay disabled per the assignment). |
 | Server-side role **and ownership** checks | `verifyToken` → `requireRole` → per-resource ownership checks in services (§9). |
 | Users must never self-grant admin/seller | Role/status are server-written fields; profile endpoints use an allowlist; seller role only via admin approval (§6.5, §10). |
 | Product management + moderation (pending/approved/rejected/archived, rejection reason, re-approval on edit) | §7.1. |
@@ -646,7 +646,7 @@ Legend: **Public** = no token · **Auth** = any active user · **Buyer/Seller/Ad
 
 | # | Risk | Impact | Mitigation |
 |---|---|---|---|
-| R1 | **Six-collection count** broken by Better Auth's `verification` collection | Assignment rule violated | Email verification/forgot-password stay disabled (assignment also forbids them); boot-time `listCollections()` guard (schema doc §1.2). |
+| R1 | **Collection count** exceeded by Better Auth-owned collections | Assignment rule violated (unless approved) | Email verification/forgot-password stay disabled (assignment also forbids them). `jwks` + `verification` are an **approved 8-collection exception** (AGENTS §2, user decision Dec 2026); the boot-time `listCollections()` guard (schema doc §1.2) still fails hard on anything beyond the eight. |
 | R2 | Express 5 on `@vercel/node` behaves differently (path-to-regexp, body handling) | Broken routes in prod | No wildcard paths; early smoke test of `/api/*` on a preview deploy before building features; fallback = root `index.js` + `rewrites`. |
 | R3 | JWKS endpoint unavailable/misconfigured on the auth server | All auth fails (503/401) | Verified in Phase 2 against the real auth server before any protected feature; documented HS256 shared-secret fallback branch in `verifyToken`. |
 | R4 | Stale JWT role/status (role changed or user blocked while token valid) | Wrong access | Per-request DB load in `verifyToken` — DB is authoritative (§6.2 step 5). |
@@ -737,7 +737,7 @@ AI last among features (needs the product corpus); deployment last but smoke-tes
 
 **Technical**
 
-- [ ] `show collections` → exactly: `user, session, account, products, orders, reviews`.
+- [ ] `show collections` → exactly the eight approved: `user, session, account, products, orders, reviews` + Better Auth's `jwks, verification` (nothing beyond).
 - [ ] `explain()` spot-checks use indexes for Explore / My Purchases / Seller Sales / admin lists.
 - [ ] 401 vs 403 vs 404 vs 409 vs 429 responses use the standard envelope.
 - [ ] No secrets in logs, responses, client bundles, or git history (`.env` ignored).

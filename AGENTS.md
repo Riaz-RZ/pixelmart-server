@@ -29,15 +29,15 @@ Current implementation gaps are:
 - Production deployment, live CORS/webhook/purchase smoke tests, and final acceptance
   checklist runs are not complete.
 - Database, security, aggregation, and endpoint behavior still need phase/checklist
-  verification; in particular the local database currently contains the forbidden
-  `jwks` and `verification` collections and must be cleaned/reset before local boot
-  or submission verification.
+  verification. The local database has **8 collections — an approved deviation** (§2):
+  Better Auth's own `jwks` + `verification` alongside the six application collections.
 - Optional seller verification/update-notification features are not required once the
   minimum Phase 11 choices are complete; wishlist, comparison, and coupons satisfy
   the ≥2 optional-feature rule.
 
 When implementing, follow the phase order in the plan (§13), keep the contract as
-written, and do not add a seventh collection or deferred file-storage behavior.
+written, and do not add any collection beyond the approved eight (§2) or deferred
+file-storage behavior.
 
 ---
 
@@ -80,22 +80,40 @@ These are hard rules. A change that violates them is a bug, even if tests pass.
 
 ---
 
-## 2. Six-collection limit (assignment mandate)
+## 2. Collection limit (assignment mandate + approved exception)
 
-Exactly these six collections, no seventh — ever:
+Exactly these six **application** collections, no seventh — ever:
 
 ```
 user, session, account, products, orders, reviews
 ```
 
-- Everything else is **embedded**: seller application (`user.sellerApplication`), wishlist
-  (`user.wishlist`), coupons (`user.platform.coupons`), payment records
-  (`orders.payment`), product versions (`products.versions[]`).
+**Approved deviation (user decision, Dec 2026):** the database may contain **two
+additional Better Auth-owned collections — 8 total**:
+
+```
+user, session, account, products, orders, reviews, jwks, verification
+```
+
+- `jwks` — signing keys for the client's plain `jwt()` plugin (public keys served
+  by `GET /api/auth/jwks`, verified by `middleware/verifyToken.js`).
+- `verification` — OAuth state only. **Email verification and password reset stay
+  disabled** (the assignment still forbids them; plan §7.1 / B4).
+- This is the trade-off for the simplest auth config: the earlier attempts to hold
+  both collections out of the DB (static signing keyring, in-memory
+  `secondaryStorage`) broke login (sessions must persist to MongoDB) and are
+  **not to be reintroduced**.
+- Any collection **beyond these eight** still fails boot hard.
+- `config/db.js` logs `listCollections()` at boot as a guard, and `getCollection()`
+  still refuses `jwks`/`verification` — application code can never touch them.
+
+**Still embedded (never collections):** seller application (`user.sellerApplication`),
+wishlist (`user.wishlist`), coupons (`user.platform.coupons`), payment records
+(`orders.payment`), product versions (`products.versions[]`).
+
 - **Categories are a constant list** in `src/config/constants.js` — not a collection.
-- **No `verification` collection** — email verification and password reset are forbidden
-  by the assignment and must stay disabled in Better Auth.
-- `config/db.js` logs `listCollections()` at boot as a guard. If a seventh collection
-  appears, stop and fix the cause.
+- **No email verification / password reset** — forbidden by the assignment and must
+  stay disabled in Better Auth (this is why `verification` holds OAuth state only).
 
 ---
 
@@ -272,9 +290,10 @@ than adding a test dependency. When writing code:
    page query.
 5. **Envelope check:** every response (success and each error status) matches §6 above;
    76 operations in `docs/openapi.yaml` stay in sync with implemented routes.
-6. **Six-collection check:** `show collections` → exactly the six names
-   (`session`/`account` appear only once Better Auth first runs — their absence is
-   fine early on; a **seventh** collection is never fine).
+6. **Collection check:** `show collections` → exactly the eight approved names
+   (`user, session, account, products, orders, reviews` + Better Auth's `jwks`,
+   `verification`; `session`/`account` appear only once Better Auth first runs —
+   their absence is fine early on; anything beyond the eight is never fine).
 7. Local smoke: `npm run dev` boots, `GET /api/health` → `{ status: "OK" }`, unknown
    route → 404 JSON.
 8. If a test framework is later requested, prefer `node:test` (built-in) over new deps.
@@ -316,8 +335,8 @@ than adding a test dependency. When writing code:
 
 ## 10. Scope guardrails (out of scope unless the user asks)
 
-- No email verification or password reset (assignment forbids them; keeps the
-  six-collection count).
+- No email verification or password reset (assignment forbids them; `verification`
+  then holds only OAuth state — see §2).
 - No file storage or download endpoints in this version — v2 adds R2 with the
   user-pre-approved `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` (install only
   after explicit approval). Cover images are ImgBB URLs via client-side upload only.

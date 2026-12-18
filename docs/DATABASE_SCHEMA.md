@@ -6,10 +6,10 @@
 
 ---
 
-## 1. The six-collection rule
+## 1. The collection rule (six application collections + approved exception)
 
 The assignment mandates an **exactly six-collection design** ("The mandatory six-collection
-design must remain unchanged"). PixelMart therefore uses **exactly these six collections**:
+design must remain unchanged"). PixelMart uses **exactly these six application collections**:
 
 | # | Collection | Owner / writer | Purpose |
 |---|------------|----------------|---------|
@@ -19,6 +19,19 @@ design must remain unchanged"). PixelMart therefore uses **exactly these six col
 | 4 | `products` | Express services | Digital product catalogue + moderation state + denormalized sales/rating counters. |
 | 5 | `orders` | Express services | Purchases, order items, earnings split, **and embedded payment records**. |
 | 6 | `reviews` | Express services | Product reviews, one per buyer per product, with moderation state. |
+
+**Approved exception (user decision, Dec 2026 — 8 collections total):** two collections
+owned entirely by Better Auth are tolerated, and `getCollection()` still refuses them
+(application code can never touch them):
+
+| # | Collection | Owner / writer | Purpose |
+|---|------------|----------------|---------|
+| 7 | `jwks` | Better Auth adapter only | Signing keys for the client's plain `jwt()` plugin; public part served by `GET /api/auth/jwks`. |
+| 8 | `verification` | Better Auth adapter only | **OAuth state only** — email verification and password reset stay disabled (assignment forbids them). |
+
+Earlier workarounds meant to keep these two out of the database (static signing
+keyring, in-memory `secondaryStorage`) broke login — sessions must persist to
+MongoDB — and are not to be reintroduced (AGENTS §2).
 
 ### 1.1 Why these six — entity-to-collection justification
 
@@ -39,19 +52,22 @@ deliberately **not** a collection:
 | **Payment / transaction records** | `orders.payment` (embedded subdocument) | Every payment belongs to exactly one order (1:1). Admin "Payment Management" reads (Transaction ID, Order ID, Buyer, Gateway, Amount, Status, Validation Date) straight from `orders` via projection/aggregation. A separate `payments` collection would be the 7th collection. |
 | Download entitlement + download log *(v2)* | `orders.items[].downloads` | Entitlement = "buyer has a paid order containing this product". The log (`count`, `lastAt`) rides on the same item. **Not written in this version** — no downloads until file storage lands (plan §7.6). |
 | Commission (10% platform / 90% seller) | `orders.items[]` snapshot fields | Money split frozen at purchase time so later rate changes never rewrite history. |
-| Better Auth email verification / password reset | **Not implemented** | The assignment explicitly forbids email verification and forgot-password ("Don't implement email verification or the forget password method"). This is precisely why Better Auth's `verification` collection is **never created** — without it the database lands on exactly six collections. |
+| Better Auth email verification / password reset | **Not implemented** | The assignment explicitly forbids email verification and forgot-password ("Don't implement email verification or the forget password method"). They stay disabled — the `verification` collection exists only for **OAuth state** (approved exception, table above). |
 | Platform stats (revenue, charts) | Aggregations over `orders`, `products`, `user`, `reviews` | Challenge 3 requires aggregation pipelines, not pre-computed stat documents. |
 
 ### 1.2 Verification of the count
 
-After the first registration + login, the database must contain **exactly**:
+After the first registration + login, the database must contain **exactly** the eight
+approved names (six application + two Better Auth-owned):
 
 ```
-user, session, account, products, orders, reviews
+user, session, account, products, orders, reviews, jwks, verification
 ```
 
-`src/config/db.js` logs `db.listCollections()` names at boot as a guard; if a `verification`
-collection ever appears, email-verification/reset was enabled somewhere and must be disabled.
+`src/config/db.js` logs `db.listCollections()` names at boot as a guard; anything
+**beyond these eight** fails boot. If a `verification` collection ever holds data
+other than OAuth state (or grows extra collections), email-verification/reset was
+enabled somewhere and must be disabled.
 
 ---
 
