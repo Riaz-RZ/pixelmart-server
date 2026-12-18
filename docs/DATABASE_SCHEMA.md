@@ -106,6 +106,7 @@ The Better Auth instance lives in the Next.js app (same pattern as `mentorlagbe-
 | `image` | string (URL) | no | Better Auth / Express | Profile photo (imgbb or direct link, per assignment). |
 | `role` | `"buyer" \| "seller" \| "admin"` | yes | server only | **The RBAC role.** Default `"buyer"` on every sign-up (email/password and Google). Only the admin role-change endpoint may write it. Declared server-managed (`input: false` semantics) so clients can never set it. |
 | `status` | `"active" \| "blocked"` | yes | server only | Account status. Default `"active"`. Admin block/unblock toggles it; blocked users fail `verifyToken`'s status check on every protected request. Never user-editable. |
+| `blockReason` | string \| null | no | server only (admin) | Why the admin blocked the account (5–500 chars), set with `status: "blocked"` and cleared to `null` on unblock. Returned only by admin endpoints. |
 | `phone` | string | no | Express | Profile field (buyer/seller profile pages). |
 | `bio` | string | no | Express | Profile field. |
 | `storeName` | string | no | Express (application approval) | Public seller store name. |

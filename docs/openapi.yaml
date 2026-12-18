@@ -1813,6 +1813,11 @@ paths:
               required: [status]
               properties:
                 status: { type: string, enum: [active, blocked] }
+                reason:
+                  type: string
+                  minLength: 5
+                  maxLength: 500
+                  description: Required when status is `blocked` (admin's block reason); ignored (and cleared) on unblock.
       responses:
         '200':
           description: Status updated
@@ -2700,6 +2705,10 @@ components:
         email: { type: string, format: email, example: rafi@example.com }
         role: { type: string, enum: [buyer, seller, admin] }
         status: { type: string, enum: [active, blocked] }
+        blockReason:
+          type: string
+          nullable: true
+          description: Admin-only; set when blocked, cleared on unblock.
         image: { type: string, nullable: true }
         phone: { type: string, nullable: true }
         bio: { type: string, nullable: true }

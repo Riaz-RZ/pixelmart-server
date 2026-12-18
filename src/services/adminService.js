@@ -12,6 +12,10 @@ function toId(value) {
   return new ObjectId(value);
 }
 
+// Admin endpoints additionally expose sellerApplication + blockReason;
+// USER_PROJECTION (profile responses) never carries them.
+const ADMIN_USER_PROJECTION = { ...USER_PROJECTION, sellerApplication: 1, blockReason: 1 };
+
 export async function listUsers({ q, role, status, page, limit }) {
   const filter = {};
   if (q) {
@@ -25,7 +29,7 @@ export async function listUsers({ q, role, status, page, limit }) {
   if (status) filter.status = status;
 
   const users = getCollection(COLLECTIONS.USERS);
-  const projection = { name: 1, email: 1, role: 1, status: 1, image: 1, createdAt: 1 };
+  const projection = { name: 1, email: 1, role: 1, status: 1, image: 1, blockReason: 1, createdAt: 1 };
   const [docs, total] = await Promise.all([
     users.find(filter, { projection }).sort({ createdAt: -1 })
       .skip((page - 1) * limit).limit(limit).toArray(),
@@ -40,7 +44,7 @@ export async function listUsers({ q, role, status, page, limit }) {
 export async function getUser(id) {
   const user = await getCollection(COLLECTIONS.USERS).findOne(
     { _id: toId(id) },
-    { projection: { ...USER_PROJECTION, sellerApplication: 1 } }
+    { projection: ADMIN_USER_PROJECTION }
   );
   if (!user) throw ApiError.notFound('User not found');
   return serializeUser(user);
@@ -65,19 +69,20 @@ export async function changeUserRole(id, role) {
   const result = await getCollection(COLLECTIONS.USERS).findOneAndUpdate(
     { _id },
     { $set: { role, updatedAt: new Date() } },
-    { returnDocument: 'after', projection: { ...USER_PROJECTION, sellerApplication: 1 } }
+    { returnDocument: 'after', projection: ADMIN_USER_PROJECTION }
   );
   if (!result) throw ApiError.notFound('User not found');
   return serializeUser(result);
 }
 
-export async function changeUserStatus(id, status) {
+export async function changeUserStatus(id, status, reason) {
   const _id = toId(id);
   await ensureNotLastActiveAdmin(_id, status === 'blocked');
   const result = await getCollection(COLLECTIONS.USERS).findOneAndUpdate(
     { _id },
-    { $set: { status, updatedAt: new Date() } },
-    { returnDocument: 'after', projection: { ...USER_PROJECTION, sellerApplication: 1 } }
+    // Blocking stores the admin's reason; unblocking clears it.
+    { $set: { status, blockReason: status === 'blocked' ? reason : null, updatedAt: new Date() } },
+    { returnDocument: 'after', projection: ADMIN_USER_PROJECTION }
   );
   if (!result) throw ApiError.notFound('User not found');
   return serializeUser(result);

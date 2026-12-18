@@ -249,6 +249,7 @@ Fixed-size section endpoints (featured/trending/recent/by-ids/wishlist) return
   "email": "rafi@example.com",
   "role": "seller",
   "status": "active",
+  "blockReason": null,
   "image": "https://i.ibb.co/xxxx/avatar.png",
   "phone": "+8801700000000",
   "bio": "UI kit author.",
@@ -258,6 +259,8 @@ Fixed-size section endpoints (featured/trending/recent/by-ids/wishlist) return
   "updatedAt": "2026-11-03T12:00:00.000Z"
 }
 ```
+
+`blockReason` is **admin-only** (§6.9): set when an admin blocks the account, `null` otherwise, and stripped for every non-admin role.
 
 ### 5.2 `Product`
 
@@ -843,7 +846,7 @@ Errors: 401, 403, 503.
 | `GET /api/admin/users` | Query: `q` (name/email), `role`, `status`, `page`, `limit` (default 10) | `{ "users": User[] (list projection: _id, name, email, role, status, image, createdAt), "pagination" }` |
 | `GET /api/admin/users/{id}` | — | `{ "user": User }` (incl. application info) |
 | `PATCH /api/admin/users/{id}/role` | Body: `{ role: "buyer" \| "seller" \| "admin" }` | `{ "user": User }` |
-| `PATCH /api/admin/users/{id}/status` | Body: `{ status: "active" \| "blocked" }` | `{ "user": User }` |
+| `PATCH /api/admin/users/{id}/status` | Body: `{ status: "active" \| "blocked", reason? }` — `reason` (5–500 chars) **required when blocking**, ignored on unblock (clears the stored reason) | `{ "user": User }` (incl. `blockReason`) |
 
 Errors: 400 (bad enum), 401, 403, 404, **409** (last active admin demote/block).
 

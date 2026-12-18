@@ -10,6 +10,7 @@ import {
   parseUserStatus,
   parseOrderStatus,
   parsePaymentStatus,
+  requiredString,
 } from '../utils/validate.js';
 import * as adminService from '../services/adminService.js';
 
@@ -40,7 +41,11 @@ export async function changeAdminUserStatus(req, res) {
   const id = assertObjectId(req.params.id);
   const body = assertPlainObject(req.body);
   const status = parseUserStatus(body.status);
-  const user = await adminService.changeUserStatus(id, status);
+  // Blocking requires a reason (5–500), same rule as every other admin action.
+  const reason = status === 'blocked'
+    ? requiredString(body.reason, 'reason', { min: 5, max: 500, trim: true })
+    : undefined;
+  const user = await adminService.changeUserStatus(id, status, reason);
   return ApiResponse.success(res, 'Status updated', { user });
 }
 
