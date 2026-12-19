@@ -263,6 +263,9 @@ plan §5.
 
 - `.env.example` lists every variable with placeholder values; `.env` is gitignored.
 - Client-side secrets (`NEXT_PUBLIC_*`, imgbb key) live in the client repo only.
+- **Local dev:** `STRIPE_WEBHOOK_SECRET` holds the signing secret printed by
+  `stripe listen` (§8), *not* the Stripe-dashboard endpoint secret — production uses
+  the dashboard webhook (§9).
 
 ---
 
@@ -294,9 +297,16 @@ than adding a test dependency. When writing code:
    (`user, session, account, products, orders, reviews` + Better Auth's `jwks`,
    `verification`; `session`/`account` appear only once Better Auth first runs —
    their absence is fine early on; anything beyond the eight is never fine).
-7. Local smoke: `npm run dev` boots, `GET /api/health` → `{ status: "OK" }`, unknown
-   route → 404 JSON.
-8. If a test framework is later requested, prefer `node:test` (built-in) over new deps.
+7. Local smoke: `npm run dev` (nodemon) boots, `GET /api/health` → `{ status: "OK" }`,
+   unknown route → 404 JSON.
+8. **Local payment E2E needs two processes:** `npm run dev` **and** the Stripe CLI —
+   `stripe listen --forward-to localhost:5000/api/webhooks/stripe --events
+   checkout.session.completed,checkout.session.expired`. Copy the printed `whsec_…`
+   into `.env` as `STRIPE_WEBHOOK_SECRET` (stable across CLI restarts) and keep the CLI
+   running; it logs `[200]` per delivered event. Test card `4242 4242 4242 4242` →
+   success page shows "Payment recorded", `orders.payment.status = "paid"`,
+   `totalSales` +1 (never +2 on redelivery).
+9. If a test framework is later requested, prefer `node:test` (built-in) over new deps.
 
 ---
 
