@@ -19,21 +19,25 @@ hosted on ImgBB), buyers purchase through Stripe. File storage and downloads are
 **Status:** Phases 0–6, 8–11 of the plan (§13) are implemented and committed:
 bootstrap, auth, seller applications, products with admin moderation, query/Explore,
 Stripe checkout/webhooks, reviews, dashboards/admin management, optional wishlist,
-comparison, and coupons. Phase 7 (file storage & downloads) is **v2 — deferred**.
-The remaining backend feature is Phase 10 (AI recommendations). Phase 12 (deployment,
-production smoke testing, README, and submission polish) also remains.
+comparison, coupons, and **AI recommendations (Phase 10 — `POST /api/ai/recommendations`,
+Gemini via env-only key, 502 fallback payload)**. Phase 7 (file storage & downloads) is
+**v2 — deferred**. Only Phase 12 (deployment, production smoke testing, README, and
+submission polish) remains.
 
 Current implementation gaps are:
-- No `POST /api/ai/recommendations` route or `aiService` yet.
 - No README/live deployment section is present in this repository.
 - Production deployment, live CORS/webhook/purchase smoke tests, and final acceptance
   checklist runs are not complete.
-- Database, security, aggregation, and endpoint behavior still need phase/checklist
-  verification. The local database has **8 collections — an approved deviation** (§2):
+- The local database has **8 collections — an approved deviation** (§2):
   Better Auth's own `jwks` + `verification` alongside the six application collections.
+  Verified locally: `listCollections()` returns exactly the approved eight.
 - Optional seller verification/update-notification features are not required once the
   minimum Phase 11 choices are complete; wishlist, comparison, and coupons satisfy
-  the ≥2 optional-feature rule.
+  the ≥2 optional-feature rule. Contract-listed but intentionally unimplemented
+  optional endpoints: `GET/PUT/DELETE /api/users/me/cart` (cart is client-held,
+  contract §6.5) and `PATCH /api/seller/products/:id/versions` (contract §6 — not
+  chosen). The 7 `/api/auth/*` operations in `openapi.yaml` are served by the
+  Next.js auth server, not this API (openapi header note).
 
 When implementing, follow the phase order in the plan (§13), keep the contract as
 written, and do not add any collection beyond the approved eight (§2) or deferred
