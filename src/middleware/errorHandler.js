@@ -39,12 +39,23 @@ export function errorHandler(err, req, res, next) {
   const code = isApiError ? err.code : codeFor(statusCode);
 
   // Never leak internals: 5xx responses get a generic message, details go to
-  // the log. Only errors >= 500 are logged (AGENTS.md §6).
-  const message = statusCode >= 500 ? 'Something went wrong. Please try again later.' : err.message;
+  // the log. Only errors >= 500 are logged (AGENTS.md §6). Exception: the
+  // contract's 502 AI fallback (§6.16) must surface its own friendly message
+  // and its `data` payload — it is hand-written text, never an internal.
+  const hasPayload = isApiError && err.data !== undefined;
+  const message =
+    statusCode >= 500 && !hasPayload
+      ? 'Something went wrong. Please try again later.'
+      : err.message;
 
   if (statusCode >= 500) {
     logger.error(`${req.method} ${req.path} -> ${statusCode} ${code}: ${err.message}`, err.stack);
   }
 
-  return res.status(statusCode).json({ success: false, message, code });
+  return res.status(statusCode).json({
+    success: false,
+    message,
+    code,
+    ...(hasPayload ? { data: err.data } : {}),
+  });
 }

@@ -3,11 +3,16 @@
  * `code` values are exactly the contract's catalog (API_CONTRACT §4.3).
  */
 export class ApiError extends Error {
-  constructor(statusCode, message, code = 'INTERNAL_ERROR') {
+  /**
+   * `data` is carried ONLY by the contract's 502 AI fallback (§6.16) —
+   * every other error stays a bare `{ success, message, code }` envelope.
+   */
+  constructor(statusCode, message, code = 'INTERNAL_ERROR', data = undefined) {
     super(message);
     this.name = 'ApiError';
     this.statusCode = statusCode;
     this.code = code;
+    this.data = data;
   }
 
   static badRequest(message = 'Invalid request', code = 'VALIDATION_ERROR') {

@@ -35,3 +35,9 @@ export const webhookRateLimit = rateLimit('stripe-webhook', {
   windowMs: 60 * 1000,
   max: 120,
 });
+
+/** AI discovery (contract §4.2: 10 requests / 5 min / IP). */
+export const aiRateLimit = rateLimit('ai-recommendations', {
+  windowMs: 5 * 60 * 1000,
+  max: 10,
+});
