@@ -10,6 +10,9 @@ node_modules/
 # Logs
 npm-debug.log*
 
+# One-off temp scripts / seed assets (never commit)
+.tmp-*
+
 # OS noise
 .DS_Store
 Thumbs.db
