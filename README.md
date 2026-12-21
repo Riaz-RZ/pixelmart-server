@@ -36,6 +36,8 @@ runs server-side search/aggregation, and integrates **AI product recommendations
 - **Stripe checkout initiated and verified by Express:** prices recomputed from the
   database, webhook verifies the signature, marks orders paid idempotently, bumps
   `totalSales` exactly once. There is **no** manual "mark paid" endpoint.
+  Verified end-to-end in production: test card → hosted checkout → signed webhook →
+  order `paid`, counters +1 exactly once.
 - **AI recommendations (`POST /api/ai/recommendations`):** the backend sends the query
   plus a ≤30-product candidate set to Gemini, validates the model's answer against real
   ids, and degrades to keyword fallback products with a friendly 502 when the provider
@@ -238,7 +240,10 @@ There is no test framework in the dependency list — verification is manual and
 checklist-driven (plan §14): envelope consistency for every status code, security
 probes (role escalation, price tampering, cross-user ids, blocked users, duplicate
 webhooks), `explain("executionStats")` IXSCAN spot-checks, exactly-eight collections,
-and a live §14 deployment pass.
+and a live §14 deployment pass. The deployment pass is complete on the production
+app: health/CORS/session-reload smoke tests, a full Stripe E2E (test card → hosted
+checkout → webhook → order `paid` with `totalSales` +1 exactly once, redelivery-safe),
+and AI recommendations exercised live with the key held server-side.
 
 ---
 
